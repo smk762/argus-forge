@@ -46,7 +46,11 @@ dev = ["pytest>=8.0", "argus-cortex[remote,yaml]>=0.16.1,<0.17", "pytest-asyncio
 argus-forge = "argus_forge.cli:app"
 
 [project.urls]
+Homepage = "https://dragonhound.dev/packages/forge/"
+Documentation = "https://docs.dragonhound.dev/packages/forge/"
 Repository = "https://github.com/smk762/argus-forge"
+Issues = "https://github.com/smk762/argus-forge/issues"
+Changelog = "https://github.com/smk762/argus-forge/blob/dev/CHANGELOG.md"
 
 [tool.hatch.version]
 source = "vcs"

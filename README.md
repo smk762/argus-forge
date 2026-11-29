@@ -7,7 +7,10 @@
 
 Training bridge: turn curated dataset exports into ready-to-run LoRA training configs (kohya_ss / OneTrainer / diffusers).
 
-Part of the [Argus suite](https://github.com/smk762?tab=repositories&q=argus). argus-curator's `/curate` UI already
+[![dragonhound.dev](https://img.shields.io/badge/dragonhound.dev-argus--forge-1d5f74)](https://dragonhound.dev/packages/forge/)
+[![Docs](https://img.shields.io/badge/docs-docs.dragonhound.dev-2a4a7a)](https://docs.dragonhound.dev/packages/forge/)
+
+Part of the [Argus suite](https://dragonhound.dev/#suite). argus-curator's `/curate` UI already
 computes suggested SDXL hyperparameters from the selected set (size, category); forge closes the gap between
 "export" and "train" by handing over a **runnable config** instead of numbers on a screen.
 

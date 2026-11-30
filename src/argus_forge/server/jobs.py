@@ -75,6 +75,20 @@ INTERRUPTED_MESSAGE = (
 _RUN_ID = re.compile(r"[0-9a-f]{32}")
 
 
+def _fsync_dir(directory: Path) -> None:
+    """Make a rename inside *directory* durable (a no-op where directories can't be fsynced)."""
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:  # pragma: no cover - filesystems that refuse fsync on a directory
+        pass
+    finally:
+        os.close(fd)
+
+
 class RunStore:
     """Run records on disk: ``<state_dir>/runs/<run_id>.json``, one RunState each.
 
@@ -94,8 +108,13 @@ class RunStore:
         tmp = path.with_name(f".{path.name}.tmp")
         try:
             self.dir.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(state.model_dump_json(), encoding="utf-8")
+            with tmp.open("w", encoding="utf-8") as fh:
+                fh.write(state.model_dump_json())
+                fh.flush()
+                # Else a crash after the rename can leave an empty or truncated record.
+                os.fsync(fh.fileno())
             os.replace(tmp, path)
+            _fsync_dir(self.dir)
         except (OSError, ValueError) as exc:  # ValueError: text that isn't valid UTF-8 (a path's surrogates)
             logger.error("run_record_save_failed", run_id=state.run_id, error=repr(exc))
 

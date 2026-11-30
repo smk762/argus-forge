@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
+import stat
 import time
 from pathlib import Path
 
@@ -278,6 +280,30 @@ def test_foreign_and_broken_records_are_skipped(tmp_path: Path) -> None:
     other = RunState(run_id="c" * 32, trainer="kohya", export_dir="/x", status="failed", started_at="t")
     (runs / ("d" * 32 + ".json")).write_text(other.model_dump_json())  # id doesn't match its file
     assert RunStore(tmp_path).load() == []
+
+
+def test_a_record_is_fsynced_before_its_rename_and_the_rename_after(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else a crash can persist the rename before the data, leaving an empty record that load() skips."""
+    calls: list[str] = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(fd: int) -> None:
+        calls.append("fsync-dir" if stat.S_ISDIR(os.fstat(fd).st_mode) else "fsync-file")
+        real_fsync(fd)
+
+    def replace(src: object, dst: object) -> None:
+        calls.append("replace")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
+    store = RunStore(tmp_path)
+    state = RunState(run_id="f" * 32, trainer="kohya", export_dir="/x", status="failed", started_at="t")
+    store.save(state)
+    assert calls == ["fsync-file", "replace", "fsync-dir"]
+    assert store.load() == [state]
 
 
 async def test_an_unserializable_record_is_logged_not_raised(tmp_path: Path) -> None:

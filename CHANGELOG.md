@@ -9,7 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **argus-cortex 0.16** (`>=0.16.1,<0.17`), part of smk762/argus-cortex#212 and #209.
+- **argus-cortex 0.19** (`>=0.19,<0.20`; was `>=0.16.1,<0.17`), part of smk762/argus-cortex#212 and #209.
+  - The idempotency store's default clock is argus-cortex's `utc_now()` (the same aware-UTC `datetime`); forge's
+    own `_now()` copy is gone (#76).
+  - The suite settings file is parsed by cortex 0.19's stricter quoting: a quoted value ends at its matching quote
+    (`KEY="abc" # note` reads `abc`), and a line with no closing quote, or text after it other than a ` #` comment,
+    is skipped with a warning and reads as unset. Check the `ARGUS_GPU_*` and `ARGUS_FORGE_READONLY` lines of a host's
+    suite file when upgrading. An unparseable `ARGUS_FORGE_READONLY` line now reads as unset, so the environment (or
+    the default) decides demo-safe mode.
   - `GET /health` is argus-cortex's `ServiceHealth`: `service_version`, `service`, `version`, `status`,
     `started_at`, `wire`, `capabilities` (`["training"]` when runs are allowed, else empty), `checks`, `read_only`
     (demo-safe mode), `build` and `peer`, plus forge's own `export_root` and `training`, unchanged. It is still

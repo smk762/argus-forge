@@ -1,4 +1,8 @@
-"""Trainer emitters — one module per supported trainer."""
+"""Trainer emitters — one module per supported trainer.
+
+A new trainer is a module here registered in :data:`EMITTERS` and :data:`TRAINER_INFO`;
+it is runnable (``/run``, ``argus-forge run``) only if its ``TrainerInfo.entrypoint`` is set.
+"""
 
 from __future__ import annotations
 

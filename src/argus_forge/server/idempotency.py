@@ -42,6 +42,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import structlog
+from argus_cortex import utc_now
 from pydantic import BaseModel, ValidationError
 
 from argus_forge.models import IDEMPOTENCY_RETENTION_ENV, RunRequest
@@ -107,10 +108,6 @@ class IdempotencyRecord(BaseModel):
     created_at: str  # ISO-8601 UTC
 
 
-def _now() -> datetime:
-    return datetime.now(UTC)
-
-
 class IdempotencyStore:
     """Keys -> the run each started, with lazy expiry and a lock per key.
 
@@ -123,7 +120,7 @@ class IdempotencyStore:
         self,
         state_dir: Path | None,
         retention_s: float = DEFAULT_RETENTION_S,
-        clock: Callable[[], datetime] = _now,
+        clock: Callable[[], datetime] = utc_now,
     ) -> None:
         """Loads the saved records (blocking, so call it at startup, not per request)."""
         self.dir = state_dir / "idempotency" if state_dir is not None else None

@@ -72,6 +72,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import structlog
+from argus_cortex.fs import PathRefused, safe_join
 
 try:
     from argus_cortex import settings as suite_settings
@@ -174,11 +175,12 @@ def _resolve_within(root: Path, resolved_root: Path, requested: str) -> Path:
     candidate = Path(requested) if os.path.isabs(requested) else root / requested
     absolute = Path(os.path.abspath(candidate))
     try:
-        probe = absolute.resolve()
-    except (ValueError, OSError, RuntimeError) as exc:
-        # An embedded NUL (ValueError), an unreadable component (OSError), or a
-        # symlink loop — which pathlib raises as RuntimeError, *not* an OSError,
-        # on every Python this package supports. A 400, not a 500 traceback.
+        # Rooted at "/", safe_join can only refuse what it cannot resolve: a NUL,
+        # a backslash, an unreadable component, or a symlink loop (which
+        # Path.resolve() stopped raising for in 3.13). Containment is decided
+        # below, against the export root, so forge keeps its own messages.
+        probe = safe_join("/", absolute, allow_absolute=True, allow_root=True)
+    except PathRefused as exc:
         raise HTTPException(status_code=400, detail=f"malformed path: {requested}") from exc
     if probe == resolved_root:
         # An empty or "." export_dir lands here. Treating it as "the whole

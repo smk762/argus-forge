@@ -120,13 +120,15 @@ def test_gpu_device_is_read_through_the_suite_file(tmp_path: Path, monkeypatch: 
 
 def test_no_compose_file_mounts_the_suite_file() -> None:
     """The trainer runs in forge's container as the same user, so a mounted suite file would put the suite's
-    tokens where trainer code can read them, whatever the environment filter does. No compose file mounts one."""
+    tokens where trainer code can read them, whatever the environment filter does. No compose file mounts one, nor
+    the /etc/argus directory that holds it."""
     files = sorted({*REPO.glob("*compose*.y*ml"), *REPO.glob("compose/**/*.y*ml"), *REPO.glob("deploy/**/*.y*ml")})
     assert any(f.name == "docker-compose.yaml" for f in files), "the compose scan is broken"
     offenders = []
     for path in files:
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
             code = line.split("#", 1)[0]
-            if re.search(r"suite\.env\b|ARGUS_SUITE_ENV|ARGUS_ENV_FILE", code):
+            # /etc/argus is the directory cortex ADR-0009 mounts to hand containers the file.
+            if re.search(r"suite\.env\b|ARGUS_SUITE_ENV|ARGUS_ENV_FILE|/etc/argus\b", code):
                 offenders.append(f"{path.name}:{number}")
     assert not offenders, "a compose file gives the container the suite settings file:\n" + "\n".join(offenders)

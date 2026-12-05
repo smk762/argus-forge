@@ -7,7 +7,7 @@ one pose cluster, a LoRA tends to collapse onto that pose, so forge warns.
 
 Forge only **counts** the ids and labels curator wrote. It never measures a pose,
 compares two, or calls puppet: that is puppet's job, and a second copy of its
-metrics here would drift (see the must-never table in CLAUDE.md). Repeats,
+metrics here would drift (see INVARIANTS.md). Repeats,
 heuristics and emitters are untouched; this is a warning and nothing else.
 """
 

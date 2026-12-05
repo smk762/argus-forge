@@ -76,15 +76,16 @@ _RUN_ID = re.compile(r"[0-9a-f]{32}")
 
 
 def _fsync_dir(directory: Path) -> None:
-    """Make a rename inside *directory* durable (a no-op where directories can't be fsynced)."""
+    """Make a rename in *directory* durable (a no-op where directories can't be opened)."""
     try:
         fd = os.open(directory, os.O_RDONLY)
-    except OSError:
+    except OSError as exc:
+        logger.debug("run_dir_fsync_skipped", dir=str(directory), error=repr(exc))
         return
     try:
         os.fsync(fd)
-    except OSError:  # pragma: no cover - filesystems that refuse fsync on a directory
-        pass
+    except OSError as exc:
+        logger.warning("run_dir_fsync_failed", dir=str(directory), error=repr(exc))
     finally:
         os.close(fd)
 
@@ -92,8 +93,9 @@ def _fsync_dir(directory: Path) -> None:
 class RunStore:
     """Run records on disk: ``<state_dir>/runs/<run_id>.json``, one RunState each.
 
-    Writes are atomic (a temp file renamed over the record), so a crash mid-save
-    leaves the previous record, never half of one. A failure to save is logged,
+    Writes are atomic and durable (a temp file, fsynced, renamed over the record,
+    then the directory fsynced), so a crash mid-save leaves the previous record,
+    never half of one. A failure to save is logged,
     not raised: losing a record must not fail or wedge the run it describes.
     """
 

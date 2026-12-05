@@ -125,6 +125,28 @@ def test_relative_diffusers_output_leaving_the_export_has_no_export_path(tmp_pat
     assert art.path == str(lora) and art.export_path is None
 
 
+def test_absolute_diffusers_output_leaving_the_export_has_no_export_path(tmp_path: Path) -> None:
+    """An absolute --output_dir spelled through the export but leaving it with ".." is not inside it."""
+    export = tmp_path / "exp"
+    forge_stub(tmp_path, "diffusers", f"accelerate launch x.py --output_dir={export}/forge/../../loras\n")
+    lora = tmp_path / "loras" / "pytorch_lora_weights.safetensors"
+    lora.parent.mkdir()
+    lora.write_bytes(LORA_BYTES)
+    art = lora_artifact(RunRequest(export_dir=str(export), trainer="diffusers"))
+    assert art.path == str(lora) and art.export_path is None
+
+
+def test_absolute_diffusers_output_after_a_cd_is_still_followed(tmp_path: Path) -> None:
+    """A cd moves where a relative path lands, never an absolute one."""
+    export = tmp_path / "exp"
+    out = export / "forge/diffusers/abs"
+    forge_stub(tmp_path, "diffusers", f"cd /\naccelerate launch x.py --output_dir={out}\n")
+    out.mkdir()
+    (out / "pytorch_lora_weights.safetensors").write_bytes(LORA_BYTES)
+    art = lora_artifact(RunRequest(export_dir=str(export), trainer="diffusers"))
+    assert art.export_path == "forge/diffusers/abs/pytorch_lora_weights.safetensors"
+
+
 @pytest.mark.parametrize(
     "body",
     [
@@ -132,6 +154,9 @@ def test_relative_diffusers_output_leaving_the_export_has_no_export_path(tmp_pat
         "(cd /x && accelerate launch x.py --output_dir=output)\n",
         'accelerate launch x.py --output_dir="$OUT"\n',
         "accelerate launch x.py --output_dir ~/out\n",
+        # Absolute-looking, but the shell decides where it lands.
+        'accelerate launch x.py --output_dir="/runs/$RUN_ID"\n',
+        "accelerate launch x.py --output_dir=/runs/`date +%s`\n",
     ],
 )
 def test_diffusers_output_only_the_shell_can_place_is_refused(tmp_path: Path, body: str) -> None:

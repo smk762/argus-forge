@@ -1,4 +1,4 @@
-"""Checks behind CLAUDE.md's "Must never happen" table that no single feature test owns.
+"""Checks behind INVARIANTS.md's table that no single feature test owns.
 
 Each test guards a rule about the *shape* of the code, so that a change which
 breaks the rule fails here rather than relying on someone remembering it in review.

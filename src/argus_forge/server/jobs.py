@@ -110,12 +110,10 @@ class RunStore:
         tmp = path.with_name(f".{path.name}.tmp")
         try:
             self.dir.mkdir(parents=True, exist_ok=True)
-            data = state.model_dump_json().encode("utf-8")
-            with tmp.open("wb") as fh:
-                fh.write(data)
+            with tmp.open("w", encoding="utf-8") as fh:
+                fh.write(state.model_dump_json())
                 fh.flush()
-                # The data must be on disk before the rename is: otherwise a
-                # crash can persist the rename over an empty or short file.
+                # Else a crash after the rename can leave an empty or truncated record.
                 os.fsync(fh.fileno())
             os.replace(tmp, path)
             _fsync_dir(self.dir)

@@ -132,6 +132,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an empty record where the old one was.
 - A run record that cannot be saved no longer leaves `/run/{id}/stream` viewers hanging, and one holding a path that
   is not valid UTF-8 is logged instead of raising.
+- On Python 3.13, an `export_dir` through a symlink loop is a 400 `malformed path` again: `Path.resolve()` stopped
+  raising there, so the loop slipped past that check (#79). Paths are now resolved with argus-cortex's `safe_join`,
+  which also refuses a NUL or a backslash in `export_dir`.
+- A manifest caption source reached through a symlink loop (`loop/../link`) is refused by the export-root fence, now
+  argus-cortex's `is_within`. Before Python 3.13 the fence saw `link` unfollowed and passed it; the copy then failed
+  on the loop, so nothing was read. CI now tests Python 3.13 too.
 
 ## [0.3.0] - 2026-11-19
 

@@ -534,6 +534,35 @@ def test_caption_sources_outside_the_root_are_refused(client: TestClient, tmp_pa
     assert any("outside the export root" in w for w in body["warnings"])
 
 
+def test_caption_source_through_a_symlink_loop_is_refused(client: TestClient, tmp_path: Path) -> None:
+    """Before Python 3.13, ``Path.resolve()`` gives up at a loop and returns
+    ``loop/../link`` with ``link`` unfollowed, so the fence saw a path inside
+    the root. The fence must refuse it, not leave the OS to fail the open."""
+    secret = tmp_path.parent / f"{tmp_path.name}-loop-secret"
+    secret.mkdir(exist_ok=True)
+    (secret / "id_rsa.txt").write_text("BEGIN PRIVATE KEY hunter2", encoding="utf-8")
+    trap = tmp_path / "trap"
+    trap.mkdir()
+    (trap / "loop").symlink_to(trap / "loop")
+    (trap / "link").symlink_to(secret)
+
+    export = tmp_path / "myset"
+    export.mkdir()
+    (export / "a.png").write_bytes(b"x")
+    row = {
+        "manifest_version": "2.0",
+        "rel_path": "a.png",
+        "abs_path": f"{trap}/loop/../link/id_rsa.png",
+        "exported_path": "a.png",
+    }
+    (export / "manifest.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+
+    body = client.post("/config", json={"export_dir": "myset", "trainer": "diffusers"}).json()
+    assert not (export / "a.txt").exists()
+    assert "hunter2" not in json.dumps(body)
+    assert any("outside the export root" in w for w in body["warnings"])
+
+
 def test_caption_source_refusal_does_not_reveal_whether_the_file_exists(client: TestClient, tmp_path: Path) -> None:
     """The fence runs before any probe of the untrusted path: an outside source is
     refused the same way whether or not its sidecar exists, so the refused count is

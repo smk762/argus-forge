@@ -12,6 +12,7 @@ import shutil
 from pathlib import Path
 
 import structlog
+from argus_cortex.fs import is_within
 
 from argus_forge.emitters import EMITTERS, EmitContext
 from argus_forge.emitters.base import map_path_matched
@@ -96,15 +97,6 @@ def resolve_path_map(req_map: dict[str, str]) -> dict[str, str]:
     return merged
 
 
-def _within(root: Path, path: Path) -> bool:
-    """Whether *path* is *root* or lies under it, symlinks resolved."""
-    try:
-        probe = path.resolve()
-    except (ValueError, OSError, RuntimeError):
-        return False
-    return probe == root or root in probe.parents
-
-
 def collect_captions(
     export_dir: Path,
     rows: list[ManifestRow],
@@ -149,7 +141,7 @@ def collect_captions(
             continue
         # Fence before any probe of the untrusted path: checking existence first
         # would let the refused count reveal whether a file exists outside the root.
-        if root is not None and not _within(root, src_caption):
+        if root is not None and not is_within(root, src_caption):
             refused += 1
             continue
         if not src_caption.is_file():

@@ -86,7 +86,7 @@ services:
       # Train target: keep the multi-GB Hugging Face base-checkpoint download
       # across container recreations — uncomment this and `hf-cache:` in the
       # `volumes:` block at the bottom (mirrors the README's `-v hf-cache:...`).
-      # - hf-cache:/root/.cache/huggingface
+      # - hf-cache:/home/forge/.cache/huggingface
     # Trainer dataloaders stage batches in /dev/shm (sd-scripts defaults to 8
     # workers) and docker's default is 64 MB — without this a live run dies
     # mid-epoch with "DataLoader worker killed by Bus error". Harmless for the

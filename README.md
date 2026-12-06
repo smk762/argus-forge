@@ -99,7 +99,7 @@ docker run --rm --init --gpus all --shm-size=8g \
 - **kohya only.** OneTrainer is driven from its own UI, and the diffusers `train.sh` expects a diffusers
   examples checkout (`DIFFUSERS_SCRIPT`) this image doesn't carry.
 - The base checkpoint downloads from Hugging Face on first run; mount a cache
-  (`-v hf-cache:/root/.cache/huggingface`, or uncomment the `hf-cache` volume in docker-compose.yaml)
+  (`-v hf-cache:/home/forge/.cache/huggingface`, or uncomment the `hf-cache` volume in docker-compose.yaml)
   to keep it across containers, and `--shm-size` spares the dataloader docker's 64 MB `/dev/shm`
   default (the compose file sets `shm_size` already).
 - The LoRA lands under the export dir (`<export>/forge/kohya/output/`) on the shared volume — point that

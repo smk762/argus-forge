@@ -83,6 +83,20 @@ ENV ARGUS_FORGE_STATE_DIR=/var/lib/argus-forge
 # a deliberate step on a trusted host. See README "Demo-safe mode".
 ENV ARGUS_FORGE_READONLY=1
 
+# Run unprivileged: uid/gid 1000, the usual first host user (argus-lens and
+# argus-curator use the same), so a bind-mounted export dir stays writable
+# without a chown. The state dir and export root are created and owned here so a
+# fresh named volume (which copies this ownership) or a bare `docker run` can
+# write run records; a bind mount keeps its host ownership. Caches (the Hugging
+# Face base checkpoint, triton's JIT stubs) live under HOME: mount them at
+# /home/forge/.cache/*, not /root.
+RUN groupadd --gid 1000 forge \
+    && useradd --uid 1000 --gid 1000 --create-home --home-dir /home/forge --shell /usr/sbin/nologin forge \
+    && mkdir -p /home/forge/.cache /var/lib/argus-forge /data/out \
+    && chown -R forge:forge /home/forge /var/lib/argus-forge /data/out
+ENV HOME=/home/forge
+USER forge
+
 EXPOSE 8103
 
 CMD ["argus-forge", "serve", "--port", "8103", "--cors"]
@@ -98,6 +112,9 @@ CMD ["argus-forge", "serve", "--port", "8103", "--cors"]
 # pip packages, so python:3.11-slim serves both variants and only the host
 # driver (nvidia-container-toolkit, `--gpus all`) is needed at run time.
 FROM runtime-base AS train
+
+# Root only to install the trainer stack; the stage ends back on `forge`.
+USER root
 
 # opencv-python (an sd-scripts dependency) links libGL/glib at import time.
 # gcc + libc6-dev are not build tools here but a RUNTIME dependency: on a GPU
@@ -155,6 +172,8 @@ RUN --mount=from=ghcr.io/astral-sh/uv:0.13.5,source=/uv,target=/bin/uv \
 # runner.py spawns train.sh with {**os.environ, **req.env}, so this default
 # reaches the script and a caller no longer has to pass SD_SCRIPTS_DIR per run.
 ENV SD_SCRIPTS_DIR=/opt/sd-scripts
+
+USER forge
 
 # ── default ──────────────────────────────────────────────────────────────────
 # The thin config-renderer, deliberately LAST: a bare `docker build .` (and the

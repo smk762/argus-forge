@@ -1,0 +1,15 @@
+name: Import contracts
+
+# .importlinter: library modules stay under the cli/server entry points, the
+# package imports no sibling argus package (argus-cortex excepted), and the
+# trainer emitters stay independent of each other. Same caller shape as suite.yml.
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+
+jobs:
+  import-contracts:
+    uses: smk762/argus-ci/.github/workflows/import-contracts.yml@v1

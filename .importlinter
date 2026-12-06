@@ -1,0 +1,86 @@
+# Import contracts for argus-forge. Run: make contracts
+# (PYTHONPATH=src lint-imports --no-cache). CI calls the shared argus-ci
+# import-contracts workflow.
+#
+# ignore_imports is the baseline: each line is a known violation or a declared
+# exception, and the list may only shrink (an ignore that matches nothing is an
+# error). None of these contracts has a baseline.
+#
+# entrypoints-on-top names every library module. A new top-level module is an
+# entry point (cli, server, __main__) or it is added here. The package itself
+# is not a source there: naming argus_forge would include those entry points,
+# and an overlapping pair is skipped. package-root-not-an-entrypoint covers
+# argus_forge/__init__.py with as_packages = False, so only that module is the
+# source. tests/test_rules.py checks the lists still match the tree.
+
+[importlinter]
+root_package = argus_forge
+include_external_packages = True
+
+[importlinter:contract:entrypoints-on-top]
+name = argus_forge: only cli, server and __main__ import cli or server
+type = forbidden
+source_modules =
+    argus_forge.core
+    argus_forge.emitters
+    argus_forge.gpu
+    argus_forge.heuristics
+    argus_forge.manifest
+    argus_forge.models
+    argus_forge.pose
+    argus_forge.runner
+    argus_forge.speech
+forbidden_modules =
+    argus_forge.cli
+    argus_forge.server
+
+[importlinter:contract:package-root-not-an-entrypoint]
+name = argus_forge package root does not import cli or server
+type = forbidden
+source_modules =
+    argus_forge
+forbidden_modules =
+    argus_forge.cli
+    argus_forge.server
+    argus_forge.server.**
+as_packages = False
+
+[importlinter:contract:no-sibling-argus-packages]
+name = argus_forge: imports no other argus package (cortex excepted: it is the shared library)
+type = forbidden
+source_modules =
+    argus_forge
+forbidden_modules =
+    argus_atlas
+    argus_curator
+    argus_darkroom
+    argus_echo
+    argus_herald
+    argus_iris
+    argus_lens
+    argus_mask
+    argus_mint
+    argus_proof
+    argus_puppet
+    argus_quarry
+    atlas_realms
+    argus_retina
+    argus_scout
+    argus_survey
+    argus_assay
+    argus_lightbox
+    lightbox_bake
+    argus_halo
+    argus_cull
+    argus_studio
+    argus_safelight
+    argus_sightline
+    agent_composer
+    voluptas
+
+[importlinter:contract:emitters-layers]
+name = argus_forge.emitters: layered, implementations independent
+type = layers
+layers =
+    argus_forge.emitters.diffusers | argus_forge.emitters.kohya | argus_forge.emitters.onetrainer
+    argus_forge.emitters.base

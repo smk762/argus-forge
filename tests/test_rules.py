@@ -7,6 +7,7 @@ breaks the rule fails here rather than relying on someone remembering it in revi
 from __future__ import annotations
 
 import ast
+import configparser
 import importlib
 import pkgutil
 import re
@@ -159,3 +160,89 @@ def test_forge_does_not_compute_pose_metrics_or_call_puppet() -> None:
             ):
                 found.append(f"{rel}:{node.lineno} names a puppet endpoint or setting")
     assert not found, "forge must read pose from curator's manifest, not compute it:\n" + "\n".join(found)
+
+
+# Top-level modules that are allowed to import cli or server. Everything else is a library
+# module and is named by entrypoints-on-top. __main__ is not in the tree today; if it is
+# added it is an entry point, not a library module.
+_ENTRY_POINT_STEMS = {"cli", "server", "__main__"}
+_CONTRACTS = Path(__file__).resolve().parents[1] / ".importlinter"
+
+
+def _contract_lines(value: str) -> list[str]:
+    return [line.strip() for line in value.splitlines() if line.strip()]
+
+
+def _top_level_modules() -> dict[str, str]:
+    """Map ``argus_forge.<name>`` to ``entrypoint`` or ``library``."""
+    found: dict[str, str] = {}
+    for path in sorted(SRC.iterdir()):
+        if path.name.startswith("_") or path.name in {"py.typed", "__init__.py"}:
+            continue
+        if path.suffix == ".py":
+            stem = path.stem
+        elif path.is_dir() and (path / "__init__.py").is_file():
+            stem = path.name
+        else:
+            continue
+        kind = "entrypoint" if stem in _ENTRY_POINT_STEMS else "library"
+        found[f"argus_forge.{stem}"] = kind
+    return found
+
+
+def test_import_contracts_match_the_package() -> None:
+    """``.importlinter`` names the modules that exist, so a new file is classified.
+
+    ``entrypoints-on-top`` cannot list ``argus_forge`` itself: that package contains
+    ``cli`` and ``server``, and import-linter skips a forbidden pair that overlaps.
+    ``package-root-not-an-entrypoint`` is that one module, with ``as_packages`` off.
+    The sibling contract is empty without ``include_external_packages``: an external
+    import is then absent from the graph and the contract passes while checking nothing.
+    A new emitter has to join the sibling layer above ``base``.
+    """
+    parser = configparser.ConfigParser(interpolation=None)
+    read = parser.read(_CONTRACTS)
+    assert read, f"{_CONTRACTS} is missing"
+    assert parser.get("importlinter", "root_package") == "argus_forge"
+    assert parser.get("importlinter", "include_external_packages") == "True"
+
+    for section in parser.sections():
+        if section.startswith("importlinter:contract:"):
+            assert "ignore_imports" not in parser[section], f"{section} has a baseline; this tree has no violation"
+
+    top = _top_level_modules()
+    library = {name for name, kind in top.items() if kind == "library"}
+    assert library, "no library modules found: the scan is broken"
+    assert {"argus_forge.cli", "argus_forge.server"} <= set(top)
+
+    entry = parser["importlinter:contract:entrypoints-on-top"]
+    assert set(_contract_lines(entry["source_modules"])) == library
+    assert set(_contract_lines(entry["forbidden_modules"])) == {"argus_forge.cli", "argus_forge.server"}
+
+    root = parser["importlinter:contract:package-root-not-an-entrypoint"]
+    assert set(_contract_lines(root["source_modules"])) == {"argus_forge"}
+    assert root.get("as_packages") == "False"
+    assert {"argus_forge.cli", "argus_forge.server", "argus_forge.server.**"} <= set(
+        _contract_lines(root["forbidden_modules"])
+    )
+
+    sibling = parser["importlinter:contract:no-sibling-argus-packages"]
+    assert set(_contract_lines(sibling["source_modules"])) == {"argus_forge"}
+    forbidden = set(_contract_lines(sibling["forbidden_modules"]))
+    assert "argus_cortex" not in forbidden
+    assert {"argus_curator", "argus_lens", "argus_proof", "argus_puppet", "argus_iris", "argus_studio"} <= forbidden
+    assert all("." not in name for name in forbidden), "an external forbidden module must be a top-level package"
+
+    layer_lines = _contract_lines(parser["importlinter:contract:emitters-layers"]["layers"])
+    assert len(layer_lines) == 2
+    siblings = {part.strip() for part in layer_lines[0].split("|")}
+    assert layer_lines[1] == "argus_forge.emitters.base"
+    impls: set[str] = set()
+    for path in (SRC / "emitters").iterdir():
+        if path.name.startswith("_") or path.name in {"py.typed", "base.py"}:
+            continue
+        if path.suffix == ".py":
+            impls.add(f"argus_forge.emitters.{path.stem}")
+        elif path.is_dir() and (path / "__init__.py").is_file():
+            impls.add(f"argus_forge.emitters.{path.name}")
+    assert siblings == impls

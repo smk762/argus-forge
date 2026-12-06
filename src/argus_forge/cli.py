@@ -354,7 +354,9 @@ def schema(
 @app.command()
 def serve(
     port: int = Option(8103, "--port", "-p", help="Port to listen on"),
-    host: str = Option("0.0.0.0", "--host", help="Host to bind to"),
+    host: str = Option(
+        "127.0.0.1", "--host", help="Host to bind to (0.0.0.0 for every interface: an armed /run is shell access)"
+    ),
     cors: bool = Option(False, "--cors", help="Enable CORS for the localhost:3000 studio frontend"),
     cors_origin: list[str] = Option(
         [], "--cors-origin", help="Allowed CORS origin (repeatable; implies CORS; or FORGE_CORS_ORIGINS)"

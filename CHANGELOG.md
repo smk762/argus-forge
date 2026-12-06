@@ -10,14 +10,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - CI calls argus-ci at its `v1.0.0` release, pinned by commit SHA, instead of the moving `@v1` tag; Dependabot proposes each later argus-ci release as a PR.
+- **`argus-forge serve` listens on `127.0.0.1` by default** (was `0.0.0.0`). Forge has no auth and an enabled
+  `POST /run` is code execution on the host, so every interface is now an explicit `--host 0.0.0.0`. **Behaviour
+  change:** a host serving the LAN from the CLI must pass it. The image's `CMD` passes `--host 0.0.0.0` (inside a
+  container loopback is unreachable), so `docker run` is unchanged and the port mapping decides exposure.
+- **Compose publishes the port on the host's loopback** (`${FORGE_BIND:-127.0.0.1}:${FORGE_PORT:-8103}:8103`).
+  Set `FORGE_BIND=0.0.0.0` in `.env` to reach forge from other machines; containers on the compose network are
+  unaffected. The README's `docker run` examples publish on `127.0.0.1` too.
+- The README no longer says a `succeeded` run always carries `lora`: `succeeded` is the trainer's exit 0, and a
+  trainer that wrote nothing still ends `succeeded` with no `lora`. Consumers check `lora`, not only `status`.
 - **argus-cortex 0.19** (`>=0.19,<0.20`; was `>=0.16.1,<0.17`), part of smk762/argus-cortex#212 and #209.
   - The idempotency store's default clock is argus-cortex's `utc_now()` (the same aware-UTC `datetime`); forge's
     own `_now()` copy is gone (#76).
   - The suite settings file is parsed by cortex 0.19's stricter quoting: a quoted value ends at its matching quote
     (`KEY="abc" # note` reads `abc`), and a line with no closing quote, or text after it other than a ` #` comment,
     is skipped with a warning and reads as unset. Check the `ARGUS_GPU_*` and `ARGUS_FORGE_READONLY` lines of a host's
-    suite file when upgrading. An unparseable `ARGUS_FORGE_READONLY` line now reads as unset, so the environment (or
-    the default) decides demo-safe mode.
+    suite file when upgrading. An unparseable `ARGUS_FORGE_READONLY` line is the exception: it keeps demo-safe mode
+    on (see the suite-file bullet below), unless the environment sets the flag.
   - `GET /health` is argus-cortex's `ServiceHealth`: `service_version`, `service`, `version`, `status`,
     `started_at`, `wire`, `capabilities` (`["training"]` when runs are allowed, else empty), `checks`, `read_only`
     (demo-safe mode), `build` and `peer`, plus forge's own `export_root` and `training`, unchanged. It is still
@@ -30,10 +39,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     file into its environment, so the trainer still inherits none of the suite's tokens, and nothing else from the
     file either (`test_suite_settings`).
   - `ARGUS_FORGE_READONLY` is read from the suite file too when the environment does not set it, with the same
-    fail-safe rule: a value forge cannot parse keeps demo-safe mode on. The file can turn the mode on, never off
-    against the environment.
+    fail-safe rule: a value forge cannot parse keeps demo-safe mode on, whether it is an unrecognised word or a line
+    cortex skips (an unclosed quote such as `ARGUS_FORGE_READONLY="1`, or text after the closing quote). The file
+    can turn the mode on, never off against the environment.
   - `.env.example` no longer lists `ARGUS_GPU_BROKER_FALLBACK`. The variable still works, and compose still
     defaults it to `lease`.
+
+- **argus-cortex 0.14 → 0.15**, pinned `>=0.15,<0.16` (base, `server`, `gpu`, `dev`). `ARGUS_GPU_BROKER_URL` (and
+  `ARGUS_GPU_BROKER_TOKEN`) is all the broker needs: cortex selects it from the URL alone and finds the image's
+  `/app/gpu-tenant.yaml` itself. Compose no longer defaults `ARGUS_GPU_COORDINATOR` to `none` (it still passes an
+  explicit `none` or `lease` through) and drops `ARGUS_GPU_TENANT` and `ARGUS_GPU_TENANT_MANIFEST`; `.env.example`
+  leaves `ARGUS_GPU_COORDINATOR` commented out. **Behaviour change:** a host that set `ARGUS_GPU_BROKER_URL` without
+  `ARGUS_GPU_COORDINATOR` now leases from the broker; set `ARGUS_GPU_COORDINATOR=none` to keep starting runs at
+  once. A `.env` copied from the old `.env.example` still says `ARGUS_GPU_COORDINATOR=none`, which wins: delete that
+  line to use the broker by its URL alone.
+- **argus-cortex `>=0.13,<0.14`** (was `>=0.6,<0.10`): 0.12 added `TargetProfile.modality` and the speech
+  categories, 0.13 the `consent:<release_sha256>` subject ref curator writes into consented speech rows.
+  `schema/forge-wire.schema.json` is regenerated: `TargetProfile` gains `modality` and `target_category` admits
+  the speech categories (from cortex; argus-studio's generated types follow).
+- **Demo-safe mode refuses a writing `/config` (#52).** With training disabled, a `POST /config` whose
+  `dry_run` is false or omitted is now a 403 (as `/run` is) instead of a 200 dry run with a warning, so no
+  caller mistakes a preview for a write. Send `"dry_run": true` to render. argus-studio already does.
 
 ### Added
 
@@ -103,26 +129,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   forge went away comes back `failed`. The image sets `/var/lib/argus-forge` and the compose file mounts the
   `forge-state` volume there. Unset, runs are in memory only, as before.
 
-### Changed
-
-- **argus-cortex 0.14 → 0.15**, pinned `>=0.15,<0.16` (base, `server`, `gpu`, `dev`). `ARGUS_GPU_BROKER_URL` (and
-  `ARGUS_GPU_BROKER_TOKEN`) is all the broker needs: cortex selects it from the URL alone and finds the image's
-  `/app/gpu-tenant.yaml` itself. Compose no longer defaults `ARGUS_GPU_COORDINATOR` to `none` (it still passes an
-  explicit `none` or `lease` through) and drops `ARGUS_GPU_TENANT` and `ARGUS_GPU_TENANT_MANIFEST`; `.env.example`
-  leaves `ARGUS_GPU_COORDINATOR` commented out. **Behaviour change:** a host that set `ARGUS_GPU_BROKER_URL` without
-  `ARGUS_GPU_COORDINATOR` now leases from the broker; set `ARGUS_GPU_COORDINATOR=none` to keep starting runs at
-  once. A `.env` copied from the old `.env.example` still says `ARGUS_GPU_COORDINATOR=none`, which wins: delete that
-  line to use the broker by its URL alone.
-- **argus-cortex `>=0.13,<0.14`** (was `>=0.6,<0.10`): 0.12 added `TargetProfile.modality` and the speech
-  categories, 0.13 the `consent:<release_sha256>` subject ref curator writes into consented speech rows.
-  `schema/forge-wire.schema.json` is regenerated: `TargetProfile` gains `modality` and `target_category` admits
-  the speech categories (from cortex; argus-studio's generated types follow).
-- **Demo-safe mode refuses a writing `/config` (#52).** With training disabled, a `POST /config` whose
-  `dry_run` is false or omitted is now a 403 (as `/run` is) instead of a 200 dry run with a warning, so no
-  caller mistakes a preview for a write. Send `"dry_run": true` to render. argus-studio already does.
-
 ### Fixed
 
+- **An unparseable `ARGUS_FORGE_READONLY` line in the suite file keeps demo-safe mode on.** cortex skips a line
+  with no closing quote (`ARGUS_FORGE_READONLY="1`) and it read as unset, which allowed runs: the fail-open the
+  0.1.0 rule exists to prevent. The environment still wins when it sets the flag.
+- `RunStore` refuses a run id that isn't one of its own (32 hex digits) on save and delete, as `load` already
+  did, so no record path can leave `<state_dir>/runs/`. Each save writes its own temp file under a lock, so two
+  saves of one run can't truncate each other's temp file.
 - A diffusers run whose hand-edited `train.sh` passes a relative `--output_dir` now reports its LoRA, read from the
   run's own directory. It is still refused when the script changes directory or the value needs shell expansion.
 - `--output_dir PATH` (space-separated) in a diffusers `train.sh` is read like `--output_dir=PATH`.
@@ -139,6 +153,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A manifest caption source reached through a symlink loop (`loop/../link`) is refused by the export-root fence, now
   argus-cortex's `is_within`. Before Python 3.13 the fence saw `link` unfollowed and passed it; the copy then failed
   on the loop, so nothing was read. CI now tests Python 3.13 too.
+
+### Security
+
+- The train image verifies the kohya sd-scripts tarball against a pinned sha256 (`ADD --checksum`); the commit
+  in the URL names the code but doesn't authenticate the bytes served for it.
+- `release.yml` pins every third-party action to a commit SHA (the versions it already resolved to).
 
 ## [0.3.0] - 2026-11-19
 
@@ -274,6 +294,11 @@ category, and every tag now gets a GitHub Release.
 
 Tagged without a changelog heading at the time; these notes were under
 `[Unreleased]` until the 0.2.0 notes were written.
+
+**Not a compatible patch release.** 0.1.1 removes a public import path (below), which Semantic Versioning
+reserves for a minor bump while the major is 0. A dependent pinned to `~=0.1.0` or `>=0.1,<0.2` picks it up
+and breaks at import: check for `argus_forge.jobs` before taking it. Later releases bump the minor for any
+breaking change.
 
 ### Removed
 

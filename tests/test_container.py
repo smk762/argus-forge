@@ -3,41 +3,164 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
+PUBLISHED = ("runtime", "train", "runtime-base")
 
 
-def _stage_users() -> dict[str, str | None]:
-    """Each stage's effective USER, inherited from its parent stage when it sets none."""
-    users: dict[str, str | None] = {}
-    current: str | None = None
-    for line in (ROOT / "Dockerfile").read_text().splitlines():
-        if m := re.match(r"FROM\s+(\S+)(?:\s+AS\s+(\S+))?\s*$", line, flags=re.IGNORECASE):
-            parent, current = m.group(1), m.group(2) or m.group(1)
-            users[current] = users.get(parent)
-        elif (m := re.match(r"USER\s+(\S+)", line)) and current is not None:
-            users[current] = m.group(1)
-    return users
+@dataclass
+class _Stage:
+    alias: str | None
+    user: str | None
+    instructions: list[tuple[str, str]] = field(default_factory=list)
+
+
+def _instructions(text: str) -> list[tuple[str, str]]:
+    """(INSTRUCTION, args) per Dockerfile instruction: comments dropped, `\\` continuations joined."""
+    out: list[tuple[str, str]] = []
+    pending = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not pending and (not line or line.startswith("#")):
+            continue
+        if pending and line.startswith("#"):  # a comment inside a continuation is skipped, not joined
+            continue
+        if line.endswith("\\"):
+            pending += line[:-1] + " "
+            continue
+        pending += line
+        word, _, args = pending.partition(" ")
+        out.append((word.upper(), args.strip()))
+        pending = ""
+    return out
+
+
+def _stages(text: str) -> list[_Stage]:
+    """Every FROM in order. A stage inherits USER only from an earlier stage its FROM names by alias."""
+    stages: list[_Stage] = []
+    by_alias: dict[str, _Stage] = {}
+    for word, args in _instructions(text):
+        if word == "FROM":
+            tokens = [t for t in args.split() if not t.startswith("--")]  # --platform=... and friends
+            image = tokens[0]
+            alias = tokens[2] if len(tokens) >= 3 and tokens[1].lower() == "as" else None
+            parent = by_alias.get(image.lower())
+            stage = _Stage(alias=alias, user=parent.user if parent else None)
+            stages.append(stage)
+            if alias:
+                by_alias[alias.lower()] = stage
+        elif stages:
+            stages[-1].instructions.append((word, args))
+            if word == "USER":
+                stages[-1].user = args.split()[0] if args.split() else ""
+    return stages
+
+
+def _stage_users(text: str) -> dict[str, str | None]:
+    """Each named stage's effective USER, inherited from its parent stage when it sets none."""
+    return {s.alias: s.user for s in _stages(text) if s.alias}
+
+
+def _dockerfile() -> str:
+    return (ROOT / "Dockerfile").read_text(encoding="utf-8")
+
+
+def _non_root(user: str | None) -> bool:
+    """A USER that names a concrete, unprivileged account: not empty, not an unresolved ``$ARG``, not root/uid 0."""
+    if not user:
+        return False
+    name = user.split(":")[0]
+    if not name or name.startswith("$") or name == "root":
+        return False
+    return not (name.isdigit() and int(name) == 0)
 
 
 def test_every_published_image_runs_as_a_non_root_user() -> None:
-    users = _stage_users()
-    for stage in ("runtime", "train", "runtime-base"):
-        user = users[stage]
-        assert user is not None, f"stage {stage} sets no USER, so it runs as root"
-        assert user.split(":")[0] not in ("root", "0"), f"stage {stage} ends on USER {user}"
+    users = _stage_users(_dockerfile())
+    for stage in PUBLISHED:
+        assert _non_root(users[stage]), f"stage {stage} ends on USER {users[stage]!r}, so it runs as root"
+
+
+@pytest.mark.parametrize("user", [None, "", "root", "0", "root:root", "0:0", "00", "$APP_USER", "${APP_USER}"])
+def test_non_root_rejects_missing_empty_root_and_unresolved_users(user: str | None) -> None:
+    assert not _non_root(user)
+
+
+@pytest.mark.parametrize("user", ["forge", "1000", "forge:forge", "1000:1000"])
+def test_non_root_accepts_a_named_or_numeric_user(user: str) -> None:
+    assert _non_root(user)
+
+
+def test_stage_parser_handles_platform_flags_case_and_unaliased_stages() -> None:
+    text = """\
+# USER root
+from python:3.11-slim
+user builder
+FROM python:3.11-slim
+FROM --platform=$BUILDPLATFORM python:3.11-slim AS base
+user app
+FROM base as final
+FROM python:3.11-slim AS other
+"""
+    stages = _stages(text)
+    assert [s.user for s in stages] == ["builder", None, "app", "app", None]
+    assert _stage_users(text) == {"base": "app", "final": "app", "other": None}
 
 
 def test_the_image_user_is_uid_1000_and_owns_the_state_dir_and_export_root() -> None:
-    text = (ROOT / "Dockerfile").read_text()
-    assert _stage_users()["runtime"] == "forge"
-    assert re.search(r"useradd --uid 1000 --gid 1000 .*--home-dir /home/forge", text)
-    assert "ENV HOME=/home/forge" in text
-    assert re.search(r"chown -R forge:forge .*/var/lib/argus-forge /data/out", text)
+    (base,) = [s for s in _stages(_dockerfile()) if s.alias == "runtime-base"]
+    assert base.user == "forge"
+    runs = [args for word, args in base.instructions if word == "RUN"]
+    assert any(
+        re.search(r"\buseradd --uid 1000 --gid 1000 [^&;]*--home-dir /home/forge [^&;]*\sforge(?:\s|$)", r)
+        for r in runs
+    )
+    assert any(re.search(r"\bchown -R forge:forge .*/var/lib/argus-forge /data/out\b", r) for r in runs)
+    assert ("ENV", "HOME=/home/forge") in base.instructions
+
+
+_ROOT_PATH = re.compile(r"(?<![\w.])/root(?=$|[/\s\"'])", re.MULTILINE)
 
 
 def test_nothing_points_a_cache_at_root_home() -> None:
     """A /root path is unwritable by the unprivileged user: the cache would be lost or the run would fail."""
-    for name in ("docker-compose.yaml", "README.md"):
-        assert "/root/" not in (ROOT / name).read_text(), f"{name} still names a path under /root"
+    for name in ("docker-compose.yaml", "README.md", ".env.example"):
+        assert not _ROOT_PATH.search((ROOT / name).read_text(encoding="utf-8")), f"{name} names a path under /root"
+    # Build-time cache mounts run as root and are fine; what the running image sees is not.
+    for stage in _stages(_dockerfile()):
+        for word, args in stage.instructions:
+            if word in ("ENV", "VOLUME", "WORKDIR", "CMD", "ENTRYPOINT"):
+                assert not _ROOT_PATH.search(args), f"Dockerfile {word} {args} names a path under /root"
+
+
+@pytest.mark.parametrize("path", ["/root", "/root/.cache", '"/root"', "HF_HOME=/root"])
+def test_root_path_pattern_catches_bare_and_quoted_root(path: str) -> None:
+    assert _ROOT_PATH.search(path)
+
+
+def test_remote_adds_are_checksummed() -> None:
+    """A commit SHA in a URL doesn't authenticate the bytes served for it: every remote ADD pins a sha256."""
+    remote = [args for word, args in _instructions(_dockerfile()) if word == "ADD" and "://" in args]
+    assert remote, "expected the sd-scripts tarball ADD"
+    for args in remote:
+        assert re.search(r"--checksum=sha256:\S+", args), f"ADD {args} has no --checksum"
+
+
+def test_compose_publishes_on_loopback_unless_told_otherwise() -> None:
+    """With READONLY=0, a port on every interface is unauthenticated code execution for the whole LAN."""
+    import yaml
+
+    ports = yaml.safe_load((ROOT / "docker-compose.yaml").read_text(encoding="utf-8"))["services"]["argus-forge"][
+        "ports"
+    ]
+    assert ports == ["${FORGE_BIND:-127.0.0.1}:${FORGE_PORT:-8103}:8103"]
+
+
+def test_the_image_listens_on_every_interface_inside_the_container() -> None:
+    """serve defaults to loopback, which inside a container no published port can reach."""
+    (cmd,) = [args for word, args in _instructions(_dockerfile()) if word == "CMD"]
+    assert '"--host", "0.0.0.0"' in cmd

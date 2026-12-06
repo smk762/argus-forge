@@ -61,14 +61,16 @@ uv pip install "argus-forge[cli,server]"   # + HTTP server for argus-studio
 Or run the published image (serves `:8103` with `--cors`, and defaults its export root to `/data/out`):
 
 ```bash
-docker run --rm -p 8103:8103 -v /path/to/out:/data/out ghcr.io/smk762/argus-forge:latest
+docker run --rm -p 127.0.0.1:8103:8103 -v /path/to/out:/data/out ghcr.io/smk762/argus-forge:latest
 docker compose up          # local build; see docker-compose.yaml (and .env.example) for the knobs
 ```
 
 The image contains no trainer, so it defaults to [demo-safe mode](#demo-safe-mode-no-training) — configs
 render, training is refused and nothing is written. That default lives in the image itself
 (`ARGUS_FORGE_READONLY=1`), so a bare `docker run` is as locked down as `docker compose up`; the port is
-published on 0.0.0.0 and a run is real code execution on the host, so the safe direction is the default one.
+published on 0.0.0.0 by a bare `-p 8103:8103` and a run is real code execution on the host, so the safe direction
+is the default one. (The examples publish on `127.0.0.1`; the compose file does too unless `FORGE_BIND` says
+otherwise. Inside the container forge listens on every interface, so the port mapping is what decides.)
 Set `ARGUS_FORGE_READONLY=0` on a trusted host once you have a trainer — either mounted, or baked in via
 the [train image](#training-image--train).
 
@@ -196,13 +198,13 @@ Start the FastAPI micro-server on **:8103** (peer to lens :8100, curator :8101, 
 argus-forge serve --cors --export-root /data/out
 ```
 
-`serve` listens on `--host 0.0.0.0 --port 8103` by default, which is **every interface**, with `POST /run`
-enabled. Forge has no authentication, and [reaching an enabled `/run` is equivalent to shell
-access](#demo-safe-mode-no-training), so unless the network is trusted, pass `--host 127.0.0.1` (studio on
-the same machine), `--no-run` (configs only), or both:
+`serve` listens on `--host 127.0.0.1 --port 8103` by default: loopback only, so studio on the same machine
+reaches it and nothing else does. `POST /run` is enabled, forge has no authentication, and [reaching an
+enabled `/run` is equivalent to shell access](#demo-safe-mode-no-training), so listening on **every
+interface** is an explicit choice, for a trusted network, and is best paired with `--no-run` (configs only):
 
 ```bash
-argus-forge serve --host 127.0.0.1 --cors --export-root /data/out
+argus-forge serve --host 0.0.0.0 --no-run --cors --export-root /data/out
 ```
 
 `--export-root` is **required** by the API: a request's `export_dir` is untrusted, so it must name a
@@ -265,10 +267,12 @@ A run is started once (`POST /run`) and watched — or re-watched after a droppe
 (`docker compose --profile forge up`).
 
 When a run's trainer exits 0, forge finds the LoRA where the forged config says it goes (kohya's
-`output_dir` + `output_name`, diffusers' `--output_dir`) and hashes it before the run turns `succeeded`, so a
-poller that sees `succeeded` gets `lora` with it and never has to know a trainer's output layout. A trainer
-that exits 0 without leaving that file still ends `succeeded`, with no `lora` and a `message` naming where
-forge looked.
+`output_dir` + `output_name`, diffusers' `--output_dir`) and hashes it before the run turns `succeeded`, so
+`lora` is already on the record when a poller sees `succeeded` and it never has to know a trainer's output
+layout. `succeeded` is the trainer's verdict (exit 0), though, not a promise of a file: a trainer that exits 0
+without leaving that file still ends `succeeded`, with no `lora` and a `message` naming where forge looked
+(and `GET /run/{id}/lora` answers 404). A consumer handing a run on (argus-proof) should check that `lora` is
+set, not only `status`.
 
 **Runs survive a restart** when forge has a state directory (`--state-dir` or `ARGUS_FORGE_STATE_DIR`; the
 image sets `/var/lib/argus-forge` and the compose file mounts a volume there). Each run's `RunState` is saved

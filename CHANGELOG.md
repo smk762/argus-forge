@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- CI calls argus-ci at its `v1.0.0` release, pinned by commit SHA, instead of the moving `@v1` tag; Dependabot proposes each later argus-ci release as a PR.
 - **argus-cortex 0.19** (`>=0.19,<0.20`; was `>=0.16.1,<0.17`), part of smk762/argus-cortex#212 and #209.
   - The idempotency store's default clock is argus-cortex's `utc_now()` (the same aware-UTC `datetime`); forge's
     own `_now()` copy is gone (#76).

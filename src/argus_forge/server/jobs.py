@@ -33,6 +33,8 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import tempfile
+import threading
 from collections import deque
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -101,29 +103,42 @@ class RunStore:
 
     def __init__(self, state_dir: Path) -> None:
         self.dir = state_dir / "runs"
+        # Serialises writes so two saves of one run land in call order, never interleaved.
+        self._lock = threading.Lock()
 
     def _path(self, run_id: str) -> Path:
+        """The record for *run_id*; a run id that isn't one of ours is refused, so no path leaves ``runs/``."""
+        if not _RUN_ID.fullmatch(run_id):
+            raise ValueError(f"not a run id: {run_id!r}")
         return self.dir / f"{run_id}.json"
 
     def save(self, state: RunState) -> None:
-        path = self._path(state.run_id)
-        tmp = path.with_name(f".{path.name}.tmp")
+        tmp: Path | None = None
         try:
-            self.dir.mkdir(parents=True, exist_ok=True)
-            with tmp.open("w", encoding="utf-8") as fh:
-                fh.write(state.model_dump_json())
-                fh.flush()
-                # Else a crash after the rename can leave an empty or truncated record.
-                os.fsync(fh.fileno())
-            os.replace(tmp, path)
-            _fsync_dir(self.dir)
-        except (OSError, ValueError) as exc:  # ValueError: text that isn't valid UTF-8 (a path's surrogates)
+            path = self._path(state.run_id)
+            with self._lock:
+                self.dir.mkdir(parents=True, exist_ok=True)
+                # A temp file of its own per write: a shared name would let two saves truncate each other.
+                fd, name = tempfile.mkstemp(dir=self.dir, prefix=f".{path.name}.", suffix=".tmp")
+                tmp = Path(name)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(state.model_dump_json())
+                    fh.flush()
+                    # Else a crash after the rename can leave an empty or truncated record.
+                    os.fsync(fh.fileno())
+                os.replace(tmp, path)
+                tmp = None
+                _fsync_dir(self.dir)
+        except (OSError, ValueError) as exc:  # ValueError: a foreign run id, or text that isn't valid UTF-8
             logger.error("run_record_save_failed", run_id=state.run_id, error=repr(exc))
+        finally:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
 
     def delete(self, run_id: str) -> None:
         try:
             self._path(run_id).unlink(missing_ok=True)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             logger.error("run_record_delete_failed", run_id=run_id, error=repr(exc))
 
     def load(self) -> list[RunState]:

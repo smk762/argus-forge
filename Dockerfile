@@ -99,7 +99,7 @@ USER forge
 
 EXPOSE 8103
 
-CMD ["argus-forge", "serve", "--port", "8103", "--cors"]
+CMD ["argus-forge", "serve", "--host", "0.0.0.0", "--port", "8103", "--cors"]
 
 # ── train variant ────────────────────────────────────────────────────────────
 # The runtime stack `POST /run` needs to actually execute a forged kohya
@@ -145,12 +145,17 @@ RUN --mount=from=ghcr.io/astral-sh/uv:0.13.5,source=/uv,target=/bin/uv \
       --index-url https://download.pytorch.org/whl/cu124
 
 # kohya-ss/sd-scripts v0.11.1, pinned by commit so the tag can't move under us.
+# The commit names the code but doesn't authenticate the bytes GitHub serves for
+# the archive URL, so the tarball's sha256 is pinned too and ADD refuses a
+# mismatch. Bump both together: sha256sum of the new archive URL.
 ARG SD_SCRIPTS_SHA=6721028c79ee85a78b3a06dfd8954dae310a1cce
+ARG SD_SCRIPTS_SHA256=af2eb9c04975219851d2d2104598f81547d9e1832ba208ef1d2ec82313f8125b
 
-# Tarball by commit SHA instead of a git clone: pinned by construction, and the
-# image never needs git. The forged train.sh cds into $SD_SCRIPTS_DIR to run
-# sdxl_train_network.py, so the checkout itself stays in the image.
-ADD https://github.com/kohya-ss/sd-scripts/archive/${SD_SCRIPTS_SHA}.tar.gz /tmp/sd-scripts.tar.gz
+# Tarball by commit SHA instead of a git clone: the image never needs git. The
+# forged train.sh cds into $SD_SCRIPTS_DIR to run sdxl_train_network.py, so the
+# checkout itself stays in the image.
+ADD --checksum=sha256:${SD_SCRIPTS_SHA256} \
+    https://github.com/kohya-ss/sd-scripts/archive/${SD_SCRIPTS_SHA}.tar.gz /tmp/sd-scripts.tar.gz
 RUN mkdir -p /opt/sd-scripts \
     && tar -xzf /tmp/sd-scripts.tar.gz -C /opt/sd-scripts --strip-components=1 \
     && rm /tmp/sd-scripts.tar.gz

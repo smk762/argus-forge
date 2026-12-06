@@ -81,6 +81,21 @@ def test_unset_env_means_no_gating() -> None:
     assert isinstance(gpu.coordinator(), NullCoordinator)
 
 
+# docker-compose.yaml passes every optional GPU setting as `${VAR:-}`, so an unset one arrives as "".
+_COMPOSE_EMPTY = ("ARGUS_GPU_COORDINATOR", "ARGUS_GPU_LEASE_TIMEOUT_S", "ARGUS_GPU_BROKER_TOKEN", gpu.VRAM_ENV)
+
+
+@pytest.mark.parametrize("broker_url", ["", "http://broker.invalid:8120"])
+def test_compose_empty_strings_read_as_unset(monkeypatch: pytest.MonkeyPatch, broker_url: str) -> None:
+    """An empty coordinator still auto-selects (broker when a URL is set, else none); empty numbers keep defaults."""
+    monkeypatch.chdir(MANIFEST.parent)
+    for name in _COMPOSE_EMPTY:
+        monkeypatch.setenv(name, "")
+    monkeypatch.setenv("ARGUS_GPU_BROKER_URL", broker_url)
+    assert isinstance(gpu.coordinator(), BrokerCoordinator if broker_url else NullCoordinator)
+    assert gpu.train_vram_mb() == gpu.DEFAULT_TRAIN_VRAM_MB
+
+
 @pytest.mark.parametrize(
     ("raw", "want"), [("", gpu.DEFAULT_TRAIN_VRAM_MB), ("10000", 10000), ("lots", 22000), ("-1", 22000)]
 )

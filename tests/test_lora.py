@@ -428,3 +428,40 @@ def test_state_dir_comes_from_the_env(tmp_path: Path, monkeypatch: pytest.Monkey
     with TestClient(create_app(export_root=str(tmp_path))) as client:
         assert [r["run_id"] for r in client.get("/runs").json()] == [state.run_id]
         assert json.loads(client.get(f"/run/{state.run_id}").content)["message"] == "m"
+
+
+@pytest.mark.parametrize("run_id", ["../../escaped", "../escaped", "A" * 32, "f" * 31, ""])
+def test_store_confines_every_path_to_its_runs_dir(tmp_path: Path, run_id: str) -> None:
+    """save and delete refuse a run id load would never read, so neither writes nor unlinks outside runs/."""
+    store = RunStore(tmp_path / "a" / "b")  # records in a/b/runs/
+    victims = [tmp_path / "a" / "escaped.json", tmp_path / "a" / "b" / "escaped.json"]
+    for victim in victims:
+        victim.parent.mkdir(parents=True, exist_ok=True)
+        victim.write_text("{}", encoding="utf-8")
+    store.save(RunState(run_id=run_id, trainer="kohya", export_dir="/x", status="failed", started_at="t"))
+    assert [v.read_text(encoding="utf-8") for v in victims] == ["{}", "{}"]
+    assert not store.dir.exists() or not any(store.dir.iterdir())
+    store.delete(run_id)
+    assert all(v.exists() for v in victims)
+
+
+def test_concurrent_saves_of_one_run_never_share_a_temp_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each save writes its own temp file, so one save's rename can't take another's half-written bytes."""
+    temps: list[str] = []
+    real_replace = os.replace
+
+    def replace(src: object, dst: object) -> None:
+        temps.append(str(src))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+    store = RunStore(tmp_path)
+    states = [
+        RunState(run_id="d" * 32, trainer="kohya", export_dir="/x", status="failed", started_at="t", message=f"m{i}")
+        for i in range(3)
+    ]
+    for state in states:
+        store.save(state)
+    assert len(set(temps)) == 3
+    assert store.load() == [states[-1]]
+    assert [p.name for p in store.dir.iterdir()] == [f"{'d' * 32}.json"]  # no temp file left behind

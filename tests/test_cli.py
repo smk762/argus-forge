@@ -181,6 +181,19 @@ def test_serve_warns_when_no_export_root(monkeypatch: pytest.MonkeyPatch) -> Non
     assert "No export root" in _serve_kwargs(monkeypatch, [])["_stderr"]
 
 
+@pytest.mark.parametrize(("argv", "host"), [([], "127.0.0.1"), (["--host", "0.0.0.0"], "0.0.0.0")])
+def test_serve_binds_loopback_unless_told_otherwise(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], host: str
+) -> None:
+    """An enabled /run is unauthenticated code execution: every interface is an explicit opt-in."""
+    bound: dict = {}
+    monkeypatch.setattr("argus_forge.server.create_app", lambda **_: object())
+    monkeypatch.setattr("uvicorn.run", lambda *_, **kw: bound.update(kw))
+    result = runner.invoke(app, ["serve", *argv])
+    assert result.exit_code == 0, result.output
+    assert bound["host"] == host
+
+
 def test_serve_export_root_env_silences_the_warning(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(ARGUS_ROOT_ENV, "/data/out")
     assert "No export root" not in _serve_kwargs(monkeypatch, [])["_stderr"]

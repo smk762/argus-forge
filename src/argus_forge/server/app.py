@@ -67,6 +67,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -239,7 +240,29 @@ def env_readonly() -> bool:
     on = env_flag(READONLY_ENV)  # recognised truthy; also logs the typo warning
     if raw and raw not in FALSY and raw not in TRUTHY:
         return True
+    # A suite-file line cortex can't parse (an unclosed quote) reads as unset, which
+    # would allow runs: the same typo, one step earlier, so it fails safe too. The
+    # environment still wins: this applies only when it leaves the flag unset.
+    if not os.environ.get(READONLY_ENV, "").strip() and _suite_file_readonly_unparsed():
+        logger.warning("readonly_unparseable_in_suite_file", env=READONLY_ENV, readonly=True)
+        return True
     return on
+
+
+def _suite_file_readonly_unparsed() -> bool:
+    """Whether the suite file cortex reads has an ``ARGUS_FORGE_READONLY`` line it skipped as unparseable."""
+    path = suite_settings.suite_file()
+    if path is None:
+        return False
+    try:
+        suite_settings.read_suite_file(path)  # the same owner-only checks: a refused file is no file
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, ValueError):  # SettingsRefused and UnicodeDecodeError are ValueErrors
+        return False
+    lines = text.splitlines()
+    _, bad = suite_settings.parse_env(text)
+    named = re.compile(rf"\s*(?:export\s+)?{READONLY_ENV}\s*=")
+    return any(named.match(lines[n - 1]) for n in bad)
 
 
 DEFAULT_MAX_ACTIVE_RUNS = 1

@@ -102,6 +102,24 @@ def test_readonly_typo_in_the_suite_file_fails_safe(
     assert env_readonly() is readonly
 
 
+@pytest.mark.parametrize(
+    "line", [f'{READONLY_ENV}="1', f"{READONLY_ENV}='0", f'export {READONLY_ENV}="0" trailing', f'{READONLY_ENV}="1"x']
+)
+def test_an_unparseable_readonly_line_in_the_suite_file_fails_safe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    """A line cortex skips (no closing quote, text after it) must not read as unset and allow runs."""
+    _suite_file(tmp_path, monkeypatch, f"OTHER=1\n{line}\n")
+    assert env_readonly() is True
+    monkeypatch.setenv(READONLY_ENV, "0")  # the environment still wins
+    assert env_readonly() is False
+
+
+def test_an_unparseable_unrelated_line_leaves_readonly_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _suite_file(tmp_path, monkeypatch, f'ARGUS_GPU_BROKER_URL="http://x\n{READONLY_ENV}_EXTRA="1\n')
+    assert env_readonly() is False
+
+
 def test_the_environment_wins_over_the_suite_file_for_readonly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _suite_file(tmp_path, monkeypatch, f"{READONLY_ENV}=0\n")
     monkeypatch.setenv(READONLY_ENV, "1")

@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   ci:
-    uses: smk762/argus-ci/.github/workflows/python-ci.yml@v1
+    uses: smk762/argus-ci/.github/workflows/python-ci.yml@37fafa6188b3bd433777c97abc1617fa8545f944
     with:
       python-versions: '["3.11", "3.12", "3.13"]'
       ruff-version: "0.15.16"

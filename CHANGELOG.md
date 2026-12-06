@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- CI calls argus-ci at its `v1.0.0` release, pinned by commit SHA, instead of the moving `@v1` tag; Dependabot proposes each later argus-ci release as a PR.
 - **`argus-forge serve` listens on `127.0.0.1` by default** (was `0.0.0.0`). Forge has no auth and an enabled
   `POST /run` is code execution on the host, so every interface is now an explicit `--host 0.0.0.0`. **Behaviour
   change:** a host serving the LAN from the CLI must pass it. The image's `CMD` passes `--host 0.0.0.0` (inside a

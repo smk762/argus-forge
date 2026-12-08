@@ -136,12 +136,14 @@ jobs:
 
   release-tag:
     # The tag the image jobs build: the pushed one, or on a cortex dispatch the
-    # newest final release. A pre-release never moved `latest`, so a dispatch
-    # does not rebuild one.
+    # newest final release. `final` says whether the tag is a final vX.Y.Z: only
+    # then does the image move `latest`, so neither v0.2.0-rc1 nor the PEP 440
+    # v0.2.0rc1 does, and a dispatch never rebuilds a pre-release.
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       sha: ${{ steps.tag.outputs.sha }}
+      final: ${{ steps.tag.outputs.final }}
       runtime-target: ${{ steps.stages.outputs.runtime-target }}
       train: ${{ steps.stages.outputs.train }}
     steps:
@@ -151,8 +153,8 @@ jobs:
           CORTEX_VERSION: ${{ github.event.client_payload.version }}
         run: |
           if [ "$GITHUB_EVENT_NAME" != repository_dispatch ]; then
-            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
-            echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            if echo "$GITHUB_REF_NAME" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+'; then final=true; else final=false; fi
+            { echo "tag=$GITHUB_REF_NAME"; echo "sha=$GITHUB_SHA"; echo "final=$final"; } >> "$GITHUB_OUTPUT"
             exit 0
           fi
           refs=$(git ls-remote --tags origin 'refs/tags/v*')
@@ -164,8 +166,7 @@ jobs:
           # An annotated tag lists its commit on the peeled ^{} line.
           sha=$(echo "$refs" | awk -v t="refs/tags/$tag" '$2 == t {l = $1} $2 == t "^{}" {p = $1} END {print p ? p : l}')
           echo "Rebuilding $tag ($sha) for cortex $CORTEX_VERSION."
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          { echo "tag=$tag"; echo "sha=$sha"; echo "final=true"; } >> "$GITHUB_OUTPUT"
       # The image jobs run this workflow file but build the *tag's* Dockerfile.
       # On a dispatch those two can be releases apart: v0.1.1's Dockerfile
       # predates the named `runtime` and `train` stages, so `--target runtime`
@@ -224,9 +225,9 @@ jobs:
             type=semver,pattern={{version}},value=${{ needs.release-tag.outputs.tag }}
             type=semver,pattern={{major}}.{{minor}},value=${{ needs.release-tag.outputs.tag }}
             # Only a final release moves `latest`. The trigger is `v*`, so
-            # without this guard a `v0.2.0-rc1` tag would silently repoint every
-            # `:latest` user (README quickstart, compose) onto a candidate.
-            type=raw,value=latest,enable=${{ !contains(needs.release-tag.outputs.tag, '-') }}
+            # without this guard a `v0.2.0-rc1` or `v0.2.0rc1` tag would silently
+            # repoint every `:latest` user (README quickstart, compose) onto a candidate.
+            type=raw,value=latest,enable=${{ needs.release-tag.outputs.final == 'true' }}
       # The base image has no git, so the version is passed in via build-arg
       # (SETUPTOOLS_SCM_PRETEND_VERSION) rather than read from .git history.
       # Derived from the tag itself, not from steps.meta.outputs.version: the
@@ -311,7 +312,7 @@ jobs:
             # Same guard as the thin image: only a final release moves
             # `latest-train`; suffix repeated because a per-tag attribute
             # overrides the global flavor rather than composing with it.
-            type=raw,value=latest,suffix=-train,enable=${{ !contains(needs.release-tag.outputs.tag, '-') }}
+            type=raw,value=latest,suffix=-train,enable=${{ needs.release-tag.outputs.final == 'true' }}
       # Derived from the tag, not steps.meta.outputs.version — same reasoning as
       # the publish-image job's version step above (non-semver v* tags make that
       # output fall back to the literal "latest", which is not PEP 440).

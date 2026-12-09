@@ -354,8 +354,12 @@ def schema(
 @app.command()
 def serve(
     port: int = Option(8103, "--port", "-p", help="Port to listen on"),
-    host: str = Option(
-        "127.0.0.1", "--host", help="Host to bind to (0.0.0.0 for every interface: an armed /run is shell access)"
+    host: str | None = Option(
+        None,
+        "--host",
+        help="Host to bind to; loopback by default (0.0.0.0 for every interface: then every write needs "
+        "ARGUS_FORGE_API_TOKEN)",
+        show_default=False,
     ),
     cors: bool = Option(False, "--cors", help="Enable CORS for the localhost:3000 studio frontend"),
     cors_origin: list[str] = Option(
@@ -389,9 +393,16 @@ def serve(
         typer.echo("Server requires: pip install argus-forge[server]", err=True)
         raise typer.Exit(1) from _exc
 
+    from argus_cortex import settings as suite_settings
+    from argus_cortex.server import DEFAULT_BIND, is_loopback_host
+
     from argus_forge.core import env_path_map
-    from argus_forge.models import ARGUS_ROOT_ENV, CORS_ORIGINS_ENV, LEGACY_ROOT_ENV, ForgeError
+    from argus_forge.models import API_TOKEN_ENV, ARGUS_ROOT_ENV, CORS_ORIGINS_ENV, LEGACY_ROOT_ENV, ForgeError
     from argus_forge.server import create_app, env_readonly
+
+    # argus-cortex's DEFAULT_BIND (loopback), resolved here rather than as the
+    # option's default so importing the CLI never needs the server extra.
+    host = host or DEFAULT_BIND
 
     _configure_logging(logging.INFO)
     try:
@@ -422,6 +433,12 @@ def serve(
             "Demo-safe mode: /run, and a /config that isn't a dry run, are refused with 403 (nothing is written).",
             err=True,
         )
+    if not is_loopback_host(host) and not suite_settings.get(API_TOKEN_ENV):
+        typer.echo(
+            f"Bound off loopback with no {API_TOKEN_ENV}: every request but a read (/inspect, /config, /run) "
+            "is refused with 503 until it is set.",
+            err=True,
+        )
     if not resolved_root:
         typer.echo(
             "No export root — /inspect, /config and /run will refuse every request with a 400. "
@@ -435,6 +452,7 @@ def serve(
         export_root=export_root,
         allow_run=not readonly,
         state_dir=state_dir,
+        host=host,
     )
     uvicorn.run(application, host=host, port=port)
 

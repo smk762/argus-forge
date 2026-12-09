@@ -41,7 +41,9 @@ across the suite (a banned import or API) belongs in argus-ci's `suite-rules/` c
 - Versioning is git-tag-derived (`hatch-vcs`): `src/argus_forge/_version.py` is generated and gitignored. Tag `vX.Y.Z`
   to release.
 - The **CLI is deliberately unconstrained**: no export-root fence, no read-only mode. It is your own shell.
-- `POST /run` is real code execution on the host and there is no auth: treat reaching the port as shell access.
+- `POST /run` is real code execution on the host: treat holding `ARGUS_FORGE_API_TOKEN` (or reaching a loopback-bound
+  `serve` with none set) as shell access. Every non-read route needs that token, one app-wide argus-cortex
+  `api_token` dependency (ADR-0011); demo-safe mode and the cross-site guard are separate layers.
 - Lens writes `.txt` next to *source* images; forge copies them next to the *exported* copies.
 - The suite settings file is read through cortex (`ARGUS_GPU_*`, and `ARGUS_FORGE_READONLY` with its fail-safe
   rule) when forge runs directly on a host; the container is never given the file. Tests never see a developer's file: `tests/conftest.py` sets `ARGUS_ENV_FILE=off`.

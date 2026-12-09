@@ -17,10 +17,11 @@ services:
     # silently reuses whichever was built last — unsetting FORGE_BUILD_TARGET
     # alone would not bring the thin image back.
     image: argus-forge:${FORGE_BUILD_TARGET:-runtime}-local
-    # Published on the host's loopback only: forge has no auth, and with
-    # ARGUS_FORGE_READONLY=0 POST /run is code execution on the host. Set
-    # FORGE_BIND=0.0.0.0 (or one interface's address) to reach it from the LAN.
-    # Other containers on the compose network reach it at argus-forge:8103 either way.
+    # Published on the host's loopback only: with ARGUS_FORGE_READONLY=0 POST /run
+    # is code execution on the host. Set FORGE_BIND=0.0.0.0 (or one interface's
+    # address) to reach it from the LAN. Other containers on the compose network
+    # reach it at argus-forge:8103 either way, which is why the token below is
+    # needed even on loopback.
     ports:
       - "${FORGE_BIND:-127.0.0.1}:${FORGE_PORT:-8103}:8103"
     # What a discovery layer (argus-iris's agents) reads to list this service:
@@ -48,6 +49,12 @@ services:
       # on the host (see runner.py's trust note). Set to 0 only once you have
       # mounted a trainer.
       ARGUS_FORGE_READONLY: ${ARGUS_FORGE_READONLY:-1}
+      # Service token every request but a read needs (Authorization: Bearer):
+      # /inspect, /config, /run and /run/{id}/cancel. The image binds 0.0.0.0
+      # inside the container, so with this unset those requests are refused with
+      # 503. Set it in .env, and give the same value to forge's callers
+      # (argus-studio, argus-mint). Secret: .env only.
+      ARGUS_FORGE_API_TOKEN: ${ARGUS_FORGE_API_TOKEN:-}
       # Browser origins allowed to call the API (comma-separated). These are
       # *added* to the localhost:3000 studio frontend that --cors allows.
       # FORGE_CORS_ORIGINS: https://studio.example.com

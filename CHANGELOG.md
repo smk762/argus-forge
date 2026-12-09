@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING: every write route needs a service token, `ARGUS_FORGE_API_TOKEN`** (ADR-0011, argus-cortex ADR-0012).
+  Every request but a read (`GET`, `HEAD`, `OPTIONS`), which today is `POST /inspect`, `POST /config`, `POST /run` and
+  `POST /run/{id}/cancel`, needs `Authorization: Bearer $ARGUS_FORGE_API_TOKEN`. One app-wide argus-cortex
+  `server.api_token` dependency covers routes added later too. With the token unset, `serve` on its default loopback
+  bind stays open, and a server bound anywhere else answers those requests with **503**, as does an app built by
+  `create_app()` with no `host` (an embedder, or a direct `uvicorn`), which cannot know its bind and so is closed. With it set, it is required
+  on loopback too (a missing or wrong one is 401). Demo-safe mode and the cross-site guard are unchanged and still
+  answer first. `GET /health` reports `api_token_required`; the trainer never inherits the token.
+  **Upgrading:** the image binds `0.0.0.0` inside the container, so **every compose and `docker run` deployment
+  refuses `/inspect`, `/config` and `/run` with 503 until `ARGUS_FORGE_API_TOKEN` is set** in `.env` (compose passes
+  it through). Give the same value to each caller, which must send it: **argus-studio** (`forgeApi.ts`: `/inspect`,
+  `/config`, `/run`, `/run/{id}/cancel`) and **argus-mint** (`training_clients.py`: `/config`, `/run`). A public
+  demo-safe forge (argus-halo) loses anonymous `/inspect` and dry-run `/config`.
+- `argus-forge serve`'s default `--host` is argus-cortex's `server.DEFAULT_BIND` (still `127.0.0.1`), and it warns
+  at startup when it binds off loopback with no token.
+- **argus-cortex 0.20** (`>=0.20.0,<0.21`; was `>=0.19,<0.20`) for `server.api_token`. Cortex 0.20 also ships
+  `pose_wire.PoseLabels`; forge keeps its own manifest `PoseLabels` (plain strings, ADR-0009), now listed as a
+  deliberate twin in `test_rules::test_forge_does_not_reimplement_cortex`.
 - **The GPU lock directory moves to `/run/argus-gpu`, `root:argus` mode `2770`** (argus-cortex
   [#294](https://github.com/smk762/argus-cortex/issues/294), [#316](https://github.com/smk762/argus-cortex/pull/316),
   ADR-0014). The compose default for `ARGUS_GPU_LOCK_DIR` and `.env.example` change from `/tmp/argus-gpu`, and

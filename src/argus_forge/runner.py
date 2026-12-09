@@ -39,7 +39,7 @@ from argus_cortex.gpu import GpuCoordinator
 from argus_forge import gpu
 from argus_forge.emitters import LORA_LOCATORS, TRAINER_INFO
 from argus_forge.manifest import FORGE_DIR_NAME, resolve_export_dir
-from argus_forge.models import RUN_ENV_KEYS, ForgeError, RunArtifact, RunEvent, RunRequest
+from argus_forge.models import API_TOKEN_ENV, RUN_ENV_KEYS, ForgeError, RunArtifact, RunEvent, RunRequest
 
 logger = structlog.get_logger()
 
@@ -52,7 +52,9 @@ RUNNABLE_TRAINERS: tuple[str, ...] = tuple(t for t, info in TRAINER_INFO.items()
 # The suite's own credentials in the server's environment. A trainer script
 # never needs them, and it runs third-party code (sd-scripts, pip packages), so
 # they are dropped from the environment it inherits.
-SECRET_ENV_KEYS: frozenset[str] = frozenset({"ARGUS_GPU_BROKER_TOKEN", "ARGUS_ADMIN_TOKEN", "AI_AUDIT_API_TOKEN"})
+SECRET_ENV_KEYS: frozenset[str] = frozenset(
+    {"ARGUS_GPU_BROKER_TOKEN", "ARGUS_ADMIN_TOKEN", "AI_AUDIT_API_TOKEN", API_TOKEN_ENV}
+)
 
 
 def child_env(req: RunRequest) -> dict[str, str]:

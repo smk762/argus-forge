@@ -316,7 +316,7 @@ def test_the_server_registers_at_startup_and_signs_off_at_shutdown(
     """The lifespan registers the process's coordinator (the one runs lease from) and unregisters on the way out."""
     broker = _FakeBroker()
     _use_broker(monkeypatch, broker)
-    with TestClient(create_app(export_root=str(tmp_path))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         deadline = time.monotonic() + 5
         while ("POST", "/tenants") not in broker.calls:
             assert time.monotonic() < deadline, "never registered"
@@ -329,7 +329,7 @@ def test_the_server_registers_at_startup_and_signs_off_at_shutdown(
 
 def test_a_down_broker_never_stops_the_server_starting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _use_broker(monkeypatch, _FakeBroker(down=True))
-    with TestClient(create_app(export_root=str(tmp_path))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         assert client.get("/health").status_code == 200
 
 
@@ -338,5 +338,5 @@ def test_an_unusable_coordinator_never_stops_the_server_starting(
 ) -> None:
     """A bad ARGUS_GPU_COORDINATOR is logged at startup and left for the first run's error event."""
     monkeypatch.setenv("ARGUS_GPU_COORDINATOR", "borker")
-    with TestClient(create_app(export_root=str(tmp_path))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         assert client.get("/health").status_code == 200

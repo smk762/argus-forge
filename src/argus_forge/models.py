@@ -110,6 +110,10 @@ IDEMPOTENCY_RETENTION_ENV = "ARGUS_FORGE_IDEMPOTENCY_RETENTION_S"
 # How many runs may be active (queued for a GPU lease, or running) at once;
 # default 1, so a second POST /run is a 409 while one is active.
 MAX_ACTIVE_RUNS_ENV = "ARGUS_FORGE_MAX_ACTIVE_RUNS"
+# Service token every request but a read needs (argus-cortex ADR-0012, forge ADR-0011):
+# argus-cortex's peer_token_env("forge"), so one suite-file line reaches forge and its callers.
+# Unset, a server bound off loopback refuses those requests with 503.
+API_TOKEN_ENV = "ARGUS_FORGE_API_TOKEN"
 
 # Every env var the server reads. Tests clear these so a value exported in a
 # developer's shell cannot decide whether the security tests pass.
@@ -123,6 +127,7 @@ SERVER_ENV_VARS: tuple[str, ...] = (
     STATE_DIR_ENV,
     IDEMPOTENCY_RETENTION_ENV,
     MAX_ACTIVE_RUNS_ENV,
+    API_TOKEN_ENV,
 )
 
 

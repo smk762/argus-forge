@@ -46,7 +46,7 @@ def _body(export: Path, **extra: object) -> dict:
 
 def test_without_the_header_every_post_starts_a_run(tmp_path: Path) -> None:
     export = forge_stub(tmp_path, "kohya", "exit 0\n")
-    with TestClient(create_app(export_root=str(tmp_path))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         first = client.post("/run", json=_body(export))
         _wait(client, first.json()["run_id"])  # one run at a time (test_one_active_run)
         second = client.post("/run", json=_body(export))
@@ -58,7 +58,7 @@ def test_without_the_header_every_post_starts_a_run(tmp_path: Path) -> None:
 
 def test_a_replay_returns_the_same_run_and_says_so(tmp_path: Path) -> None:
     export = forge_stub(tmp_path, "kohya", "echo up\nsleep 30\n")
-    with TestClient(create_app(export_root=str(tmp_path))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         first = client.post("/run", json=_body(export), headers={KEY: "k-1"})
         assert first.status_code == 202 and REPLAYED not in first.headers
         run_id = first.json()["run_id"]
@@ -81,7 +81,7 @@ def test_a_replay_after_the_run_ended_returns_it_as_it_ended(
     tmp_path: Path, script: str, end: str, cancel: bool
 ) -> None:
     export = forge_stub(tmp_path, "kohya", script)
-    with TestClient(create_app(export_root=str(tmp_path))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         run_id = client.post("/run", json=_body(export), headers={KEY: "k-end"}).json()["run_id"]
         if cancel:
             client.post(f"/run/{run_id}/cancel")
@@ -94,7 +94,7 @@ def test_a_replay_after_the_run_ended_returns_it_as_it_ended(
 
 def test_the_same_key_with_a_different_body_is_409_and_starts_nothing(tmp_path: Path) -> None:
     export = forge_stub(tmp_path, "kohya", "exit 0\n")
-    with TestClient(create_app(export_root=str(tmp_path))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         run_id = client.post("/run", json=_body(export), headers={KEY: "k-2"}).json()["run_id"]
         clash = client.post("/run", json=_body(export, dry_run=True), headers={KEY: "k-2"})
         assert clash.status_code == 409
@@ -116,7 +116,7 @@ async def test_concurrent_requests_with_one_new_key_start_exactly_one_run(
 
     monkeypatch.setattr(app_module, "prepare_run", slow_prepare)
     export = forge_stub(tmp_path, "kohya", "exit 0\n")
-    app = create_app(export_root=str(tmp_path), state_dir=str(tmp_path / "state"))
+    app = create_app(host="127.0.0.1", export_root=str(tmp_path), state_dir=str(tmp_path / "state"))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://forge") as client:
         responses = await asyncio.gather(
             *(client.post("/run", json=_body(export), headers={KEY: "race"}) for _ in range(6))
@@ -137,13 +137,13 @@ async def test_concurrent_requests_with_one_new_key_start_exactly_one_run(
 def test_a_key_survives_a_restart_with_a_state_dir(tmp_path: Path) -> None:
     export = forge_stub(tmp_path, "kohya", "exit 0\n")
     state = str(tmp_path / "state")
-    with TestClient(create_app(export_root=str(tmp_path), state_dir=state)) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path), state_dir=state)) as client:
         run_id = client.post("/run", json=_body(export), headers={KEY: "k-restart"}).json()["run_id"]
         _wait(client, run_id)
     stored = list((tmp_path / "state/idempotency").glob("*.json"))
     assert [p.stem for p in stored] == [key_hash("k-restart")]
     assert "k-restart" not in stored[0].read_text()  # only the key's hash is written
-    with TestClient(create_app(export_root=str(tmp_path), state_dir=state)) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path), state_dir=state)) as client:
         replay = client.post("/run", json=_body(export), headers={KEY: "k-restart"})
         assert replay.status_code == 202 and replay.headers[REPLAYED] == "true"
         assert replay.json()["run_id"] == run_id
@@ -153,7 +153,7 @@ def test_a_key_survives_a_restart_with_a_state_dir(tmp_path: Path) -> None:
 
 def test_without_a_state_dir_keys_are_in_memory(tmp_path: Path) -> None:
     export = forge_stub(tmp_path, "kohya", "exit 0\n")
-    with TestClient(create_app(export_root=str(tmp_path))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         run_id = client.post("/run", json=_body(export), headers={KEY: "k-mem"}).json()["run_id"]
         assert client.post("/run", json=_body(export), headers={KEY: "k-mem"}).json()["run_id"] == run_id
     assert not list(tmp_path.rglob("idempotency"))
@@ -162,7 +162,7 @@ def test_without_a_state_dir_keys_are_in_memory(tmp_path: Path) -> None:
 def test_an_expired_key_is_pruned_but_never_while_its_run_is_active(tmp_path: Path) -> None:
     export = forge_stub(tmp_path, "kohya", "echo up\nsleep 30\n")
     state = tmp_path / "state"
-    app = create_app(export_root=str(tmp_path), state_dir=str(state), idempotency_retention_s=0)
+    app = create_app(host="127.0.0.1", export_root=str(tmp_path), state_dir=str(state), idempotency_retention_s=0)
     with TestClient(app) as client:
         run_id = client.post("/run", json=_body(export), headers={KEY: "k-old"}).json()["run_id"]
         time.sleep(0.05)
@@ -200,7 +200,7 @@ async def test_prune_drops_only_expired_records_whose_run_is_over(tmp_path: Path
 def test_a_key_whose_run_was_evicted_is_409_not_a_second_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(jobs, "MAX_FINISHED_JOBS", 1)
     export = forge_stub(tmp_path, "kohya", "exit 0\n")
-    with TestClient(create_app(export_root=str(tmp_path))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         first = client.post("/run", json=_body(export), headers={KEY: "k-evict"}).json()["run_id"]
         _wait(client, first)
         for _ in range(2):
@@ -219,7 +219,7 @@ def test_a_key_whose_run_was_evicted_is_409_not_a_second_run(tmp_path: Path, mon
 )
 def test_an_invalid_key_is_422_without_echo_and_starts_nothing(tmp_path: Path, value: bytes) -> None:
     export = forge_stub(tmp_path, "kohya", "exit 0\n")
-    with TestClient(create_app(export_root=str(tmp_path))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         resp = client.post("/run", json=_body(export), headers={KEY: value})
         assert resp.status_code == 422
         assert "printable ASCII" in resp.json()["detail"]
@@ -229,7 +229,7 @@ def test_an_invalid_key_is_422_without_echo_and_starts_nothing(tmp_path: Path, v
 
 def test_a_200_char_key_is_accepted(tmp_path: Path) -> None:
     export = forge_stub(tmp_path, "kohya", "exit 0\n")
-    with TestClient(create_app(export_root=str(tmp_path))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         key = "~ " + "k" * 198
         run_id = client.post("/run", json=_body(export), headers={KEY: key}).json()["run_id"]
         assert client.post("/run", json=_body(export), headers={KEY: key}).json()["run_id"] == run_id
@@ -238,7 +238,7 @@ def test_a_200_char_key_is_accepted(tmp_path: Path) -> None:
 def test_a_request_that_fails_validation_records_no_key(tmp_path: Path) -> None:
     export = tmp_path / "exp"
     export.mkdir()
-    with TestClient(create_app(export_root=str(tmp_path))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         assert client.post("/run", json=_body(export), headers={KEY: "k-400"}).status_code == 400
         forge_stub(tmp_path, "kohya", "exit 0\n")  # the operator fixes the config; the retry runs
         retry = client.post("/run", json=_body(export), headers={KEY: "k-400"})
@@ -262,6 +262,6 @@ def test_retention_comes_from_the_env_and_a_bad_value_falls_back(monkeypatch: py
 
 
 def test_cors_exposes_the_replay_header(tmp_path: Path) -> None:
-    with TestClient(create_app(cors=True, export_root=str(tmp_path))) as client:
+    with TestClient(create_app(host="127.0.0.1", cors=True, export_root=str(tmp_path))) as client:
         resp = client.get("/health", headers={"Origin": "http://localhost:3000"})
         assert "idempotent-replayed" in resp.headers["access-control-expose-headers"].lower()

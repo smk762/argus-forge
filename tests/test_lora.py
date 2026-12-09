@@ -389,7 +389,9 @@ def _wait(client: TestClient, run_id: str) -> dict:
 
 def test_lora_route(tmp_path: Path) -> None:
     export = _kohya_run(tmp_path)
-    with TestClient(create_app(export_root=str(tmp_path), state_dir=str(tmp_path / "state"))) as client:
+    with TestClient(
+        create_app(host="127.0.0.1", export_root=str(tmp_path), state_dir=str(tmp_path / "state"))
+    ) as client:
         run_id = client.post("/run", json={"export_dir": str(export), "trainer": "kohya"}).json()["run_id"]
         state = _wait(client, run_id)
         resp = client.get(f"/run/{run_id}/lora")
@@ -398,13 +400,15 @@ def test_lora_route(tmp_path: Path) -> None:
         assert resp.json()["export_path"] == "forge/kohya/output/me-lora.safetensors"
         assert client.get("/run/nope/lora").status_code == 404
     # A new app on the same state dir still answers for it.
-    with TestClient(create_app(export_root=str(tmp_path), state_dir=str(tmp_path / "state"))) as client:
+    with TestClient(
+        create_app(host="127.0.0.1", export_root=str(tmp_path), state_dir=str(tmp_path / "state"))
+    ) as client:
         assert client.get(f"/run/{run_id}/lora").json() == state["lora"]
 
 
 def test_lora_route_refuses_a_run_that_did_not_succeed(tmp_path: Path) -> None:
     export = forge_stub(tmp_path, "kohya", "exit 1\n")
-    with TestClient(create_app(export_root=str(tmp_path))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         run_id = client.post("/run", json={"export_dir": str(export), "trainer": "kohya"}).json()["run_id"]
         _wait(client, run_id)
         resp = client.get(f"/run/{run_id}/lora")
@@ -413,7 +417,7 @@ def test_lora_route_refuses_a_run_that_did_not_succeed(tmp_path: Path) -> None:
 
 def test_lora_route_404s_a_run_that_left_no_file(tmp_path: Path) -> None:
     export = _kohya_run(tmp_path, write_lora=False)
-    with TestClient(create_app(export_root=str(tmp_path))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         run_id = client.post("/run", json={"export_dir": str(export), "trainer": "kohya"}).json()["run_id"]
         assert _wait(client, run_id)["status"] == "succeeded"
         resp = client.get(f"/run/{run_id}/lora")
@@ -425,7 +429,7 @@ def test_state_dir_comes_from_the_env(tmp_path: Path, monkeypatch: pytest.Monkey
     state = RunState(run_id="e" * 32, trainer="kohya", export_dir="/x", status="failed", started_at="t", message="m")
     store.save(state)
     monkeypatch.setenv("ARGUS_FORGE_STATE_DIR", str(tmp_path / "state"))
-    with TestClient(create_app(export_root=str(tmp_path))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         assert [r["run_id"] for r in client.get("/runs").json()] == [state.run_id]
         assert json.loads(client.get(f"/run/{state.run_id}").content)["message"] == "m"
 

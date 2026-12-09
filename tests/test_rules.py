@@ -42,7 +42,7 @@ def test_every_write_route_is_refused_or_known_safe_under_readonly(tmp_path: Pat
     A new write route outside /run (a /train, an /upload) fails here until it is
     moved under /run or added to READONLY_OPEN_WRITES with the reason it is safe.
     """
-    app = create_app(export_root=str(tmp_path), allow_run=False)
+    app = create_app(host="127.0.0.1", export_root=str(tmp_path), allow_run=False)
     routes = _write_routes(app)
     assert routes, "no write routes found: the walk is broken"
     with TestClient(app) as client:
@@ -97,6 +97,14 @@ GENERIC_METHOD_NAMES = {
     "get": "argus_cortex.settings.get reads a setting; a store's get(id) is a lookup, not a copy of it",
 }
 
+# Forge classes that share a cortex name on purpose, with why they are not a copy.
+LENIENT_TWINS = {
+    "PoseLabels": (
+        "argus_cortex.pose_wire.PoseLabels is puppet's reply, with literal labels; forge's reads curator's "
+        "manifest with plain strings, so a label a newer puppet adds cannot make a manifest unreadable (ADR-0009)"
+    ),
+}
+
 
 def test_forge_does_not_reimplement_cortex() -> None:
     """No function or class in forge shares a name with one argus-cortex already provides.
@@ -110,6 +118,7 @@ def test_forge_does_not_reimplement_cortex() -> None:
     cortex = _cortex_public_callables()
     assert "WriteGuard" in cortex and "wire_schema" in cortex, "cortex scan is broken"
     assert set(GENERIC_METHOD_NAMES) <= set(cortex), "GENERIC_METHOD_NAMES names something cortex no longer has"
+    assert set(LENIENT_TWINS) <= set(cortex), "LENIENT_TWINS names something cortex no longer has"
     clashes = []
     for path in sorted(SRC.rglob("*.py")):
         if path.name == "_version.py":
@@ -121,6 +130,8 @@ def test_forge_does_not_reimplement_cortex() -> None:
                 if _delegates(node, cortex[node.name]):
                     continue
                 if node.name in GENERIC_METHOD_NAMES and id(node) in methods:
+                    continue
+                if node.name in LENIENT_TWINS and isinstance(node, ast.ClassDef) and path.name == "models.py":
                     continue
                 rel = path.relative_to(SRC.parent)
                 clashes.append(f"{rel}:{node.lineno} {node.name} (cortex has {cortex[node.name]}.{node.name})")

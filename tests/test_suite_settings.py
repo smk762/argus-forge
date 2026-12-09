@@ -37,7 +37,7 @@ def _suite_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> P
 
 
 def test_health_is_service_health_and_keeps_forges_fields(tmp_path: Path) -> None:
-    with TestClient(create_app(export_root=str(tmp_path))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         resp = client.get("/health")
         assert resp.status_code == 200
         body = resp.json()
@@ -54,7 +54,7 @@ def test_health_is_service_health_and_keeps_forges_fields(tmp_path: Path) -> Non
 
 
 def test_readonly_health_says_so_in_both_forms(tmp_path: Path) -> None:
-    with TestClient(create_app(export_root=str(tmp_path), allow_run=False)) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path), allow_run=False)) as client:
         body = client.get("/health").json()
         health = ServiceHealth.model_validate(body)
         assert health.read_only is True
@@ -72,7 +72,7 @@ def test_trainer_gets_nothing_from_the_suite_file(tmp_path: Path, monkeypatch: p
     )
     monkeypatch.delenv("HF_TOKEN", raising=False)
     assert settings.get("ARGUS_GPU_BROKER_TOKEN") == FAKE_TOKEN  # the file is read by this process
-    create_app(export_root=str(tmp_path))  # building the app must not export the file either
+    create_app(host="127.0.0.1", export_root=str(tmp_path))  # building the app must not export the file either
     env = child_env(RunRequest(export_dir=str(tmp_path), trainer="kohya"))
     assert "ARGUS_GPU_BROKER_TOKEN" not in env
     assert "FORGE_TEST_SUITE_ONLY" not in env

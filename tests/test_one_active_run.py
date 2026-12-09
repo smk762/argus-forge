@@ -68,7 +68,7 @@ def test_active_and_terminal_statuses_partition_run_status() -> None:
 
 def test_a_second_run_is_409_while_one_is_running_and_creates_nothing(tmp_path: Path) -> None:
     export = forge_stub(tmp_path, "kohya", "echo up\nsleep 30\n")
-    with TestClient(create_app(export_root=str(tmp_path))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         first = client.post("/run", json=_body(export))
         assert first.status_code == 202
         run_id = first.json()["run_id"]
@@ -104,7 +104,7 @@ def test_a_run_queued_for_its_gpu_lease_is_active(tmp_path: Path, monkeypatch: p
     coord = _NeverGrants()
     monkeypatch.setattr(gpu, "_cached_coordinator", lambda: coord)
     export = forge_stub(tmp_path, "kohya", "echo trained > ran.txt\n")
-    with TestClient(create_app(export_root=str(tmp_path))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         run_id = client.post("/run", json=_body(export)).json()["run_id"]
         for _ in range(100):
             if coord.waiting:
@@ -134,7 +134,7 @@ async def test_concurrent_requests_with_different_keys_or_none_start_exactly_one
 
     monkeypatch.setattr(app_module, "prepare_run", slow_prepare)
     export = forge_stub(tmp_path, "kohya", "echo up\nsleep 30\n")
-    app = create_app(export_root=str(tmp_path), state_dir=str(tmp_path / "state"))
+    app = create_app(host="127.0.0.1", export_root=str(tmp_path), state_dir=str(tmp_path / "state"))
     headers = [{KEY: f"k-{i}"} for i in range(4)] + [{}, {}]
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://forge") as client:
         responses = await asyncio.gather(*(client.post("/run", json=_body(export), headers=h) for h in headers))
@@ -156,7 +156,7 @@ async def test_concurrent_requests_with_different_keys_or_none_start_exactly_one
 
 def test_a_replay_of_the_active_runs_own_key_is_202_not_409(tmp_path: Path) -> None:
     export = forge_stub(tmp_path, "kohya", "echo up\nsleep 30\n")
-    with TestClient(create_app(export_root=str(tmp_path))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         run_id = client.post("/run", json=_body(export), headers={KEY: "mine"}).json()["run_id"]
         replay = client.post("/run", json=_body(export), headers={KEY: "mine"})
         assert replay.status_code == 202 and replay.headers[REPLAYED] == "true"
@@ -174,7 +174,7 @@ def test_a_replay_of_the_active_runs_own_key_is_202_not_409(tmp_path: Path) -> N
 def test_a_refused_request_records_no_key_so_its_retry_starts_a_run(tmp_path: Path) -> None:
     export = forge_stub(tmp_path, "kohya", "echo up\nsleep 30\n")
     state = tmp_path / "state"
-    with TestClient(create_app(export_root=str(tmp_path), state_dir=str(state))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path), state_dir=str(state))) as client:
         blocker = client.post("/run", json=_body(export)).json()["run_id"]
         _assert_run_active(client.post("/run", json=_body(export), headers={KEY: "later"}), blocker)
         assert not list((state / "idempotency").glob("*.json"))
@@ -199,7 +199,7 @@ def test_a_run_in_flight_at_a_crash_does_not_block_new_runs_after_a_restart(tmp_
     )
     (state / "runs").mkdir(parents=True)
     (state / "runs" / f"{stale.run_id}.json").write_text(stale.model_dump_json(), encoding="utf-8")
-    with TestClient(create_app(export_root=str(tmp_path), state_dir=str(state))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path), state_dir=str(state))) as client:
         assert client.get(f"/run/{stale.run_id}").json()["status"] == "failed"
         resp = client.post("/run", json=_body(export))
         assert resp.status_code == 202
@@ -209,10 +209,10 @@ def test_a_run_in_flight_at_a_crash_does_not_block_new_runs_after_a_restart(tmp_
 def test_an_active_run_survives_a_graceful_restart_as_cancelled_and_blocks_nothing(tmp_path: Path) -> None:
     export = forge_stub(tmp_path, "kohya", "echo up\nsleep 30\n")
     state = str(tmp_path / "state")
-    with TestClient(create_app(export_root=str(tmp_path), state_dir=state)) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path), state_dir=state)) as client:
         run_id = client.post("/run", json=_body(export)).json()["run_id"]
     # Shutdown cancelled it, so it is saved terminal and the next server starts a run.
-    with TestClient(create_app(export_root=str(tmp_path), state_dir=state)) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path), state_dir=state)) as client:
         assert client.get(f"/run/{run_id}").json()["status"] == "cancelled"
         resp = client.post("/run", json=_body(export))
         assert resp.status_code == 202
@@ -221,7 +221,7 @@ def test_an_active_run_survives_a_graceful_restart_as_cancelled_and_blocks_nothi
 
 def test_a_dry_run_is_exempt_both_ways(tmp_path: Path) -> None:
     export = forge_stub(tmp_path, "kohya", "echo up\nsleep 30\n")
-    with TestClient(create_app(export_root=str(tmp_path))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         run_id = client.post("/run", json=_body(export)).json()["run_id"]
         dry = client.post("/run", json=_body(export, dry_run=True))
         assert dry.status_code == 202
@@ -236,7 +236,7 @@ def test_a_dry_run_is_exempt_both_ways(tmp_path: Path) -> None:
 
 def test_max_active_runs_raises_the_limit(tmp_path: Path) -> None:
     export = forge_stub(tmp_path, "kohya", "echo up\nsleep 30\n")
-    with TestClient(create_app(export_root=str(tmp_path), max_active_runs=2)) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path), max_active_runs=2)) as client:
         ids = [client.post("/run", json=_body(export)).json()["run_id"] for _ in range(2)]
         third = client.post("/run", json=_body(export))
         _assert_run_active(third, ids[0])  # names the oldest active run
@@ -244,7 +244,7 @@ def test_max_active_runs_raises_the_limit(tmp_path: Path) -> None:
         for run_id in ids:
             client.post(f"/run/{run_id}/cancel")
     with pytest.raises(ValueError):
-        create_app(export_root=str(tmp_path), max_active_runs=0)
+        create_app(host="127.0.0.1", export_root=str(tmp_path), max_active_runs=0)
 
 
 def test_max_active_runs_comes_from_the_env_and_a_bad_value_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -257,7 +257,7 @@ def test_max_active_runs_comes_from_the_env_and_a_bad_value_falls_back(monkeypat
 
 
 def test_openapi_documents_the_run_active_409(tmp_path: Path) -> None:
-    with TestClient(create_app(export_root=str(tmp_path))) as client:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         spec = client.get("/openapi.json").json()
     conflict = spec["paths"]["/run"]["post"]["responses"]["409"]
     assert conflict["content"]["application/json"]["schema"]["$ref"].endswith("/RunActiveError")

@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The GPU lock directory moves to `/run/argus-gpu`, `root:argus` mode `2770`** (argus-cortex
+  [#294](https://github.com/smk762/argus-cortex/issues/294), [#316](https://github.com/smk762/argus-cortex/pull/316),
+  ADR-0014). The compose default for `ARGUS_GPU_LOCK_DIR` and `.env.example` change from `/tmp/argus-gpu`, and
+  compose adds the container to the `argus` group (`group_add: "8120"`) so the uid-1000 forge user can lock in it.
+  The suite settings file is still never mounted. A world-writable directory let any local account hold the lock
+  and stall every GPU job on the host; cortex still accepts one, with a warning.
+  **Upgrading:** create the directory with the tmpfiles.d line `d /run/argus-gpu 2770 root argus -` in
+  `/etc/tmpfiles.d/argus-gpu.conf`, then `sudo systemd-tmpfiles --create /etc/tmpfiles.d/argus-gpu.conf`
+  (`sudo groupadd --gid 8120 argus` first if the host lacks the group). If `.env` sets
+  `ARGUS_GPU_LOCK_DIR=/tmp/argus-gpu`, change it to `/run/argus-gpu`. Every GPU service on the host (curator,
+  lens, forge, retina) must switch together, or they lock different files and stop excluding each other.
 - CI calls argus-ci at its `v1.0.0` release, pinned by commit SHA, instead of the moving `@v1` tag; Dependabot proposes each later argus-ci release as a PR.
 - **`argus-forge serve` listens on `127.0.0.1` by default** (was `0.0.0.0`). Forge has no auth and an enabled
   `POST /run` is code execution on the host, so every interface is now an explicit `--host 0.0.0.0`. **Behaviour

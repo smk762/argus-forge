@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
       - run: uv build
@@ -43,11 +43,11 @@ jobs:
       matrix:
         python-version: ["3.11", "3.12"]
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
       - name: Install wheel and smoke-test import
@@ -61,7 +61,7 @@ jobs:
     needs: test-install
     environment: testpypi
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
@@ -82,7 +82,7 @@ jobs:
     if: "!cancelled() && needs.test-install.result == 'success'"
     environment: pypi
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
@@ -103,7 +103,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
@@ -136,12 +136,14 @@ jobs:
 
   release-tag:
     # The tag the image jobs build: the pushed one, or on a cortex dispatch the
-    # newest final release. A pre-release never moved `latest`, so a dispatch
-    # does not rebuild one.
+    # newest final release. `final` says whether the tag is a final vX.Y.Z: only
+    # then does the image move `latest`, so neither v0.2.0-rc1 nor the PEP 440
+    # v0.2.0rc1 does, and a dispatch never rebuilds a pre-release.
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       sha: ${{ steps.tag.outputs.sha }}
+      final: ${{ steps.tag.outputs.final }}
       runtime-target: ${{ steps.stages.outputs.runtime-target }}
       train: ${{ steps.stages.outputs.train }}
     steps:
@@ -151,8 +153,8 @@ jobs:
           CORTEX_VERSION: ${{ github.event.client_payload.version }}
         run: |
           if [ "$GITHUB_EVENT_NAME" != repository_dispatch ]; then
-            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
-            echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            if echo "$GITHUB_REF_NAME" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+'; then final=true; else final=false; fi
+            { echo "tag=$GITHUB_REF_NAME"; echo "sha=$GITHUB_SHA"; echo "final=$final"; } >> "$GITHUB_OUTPUT"
             exit 0
           fi
           refs=$(git ls-remote --tags origin 'refs/tags/v*')
@@ -164,8 +166,7 @@ jobs:
           # An annotated tag lists its commit on the peeled ^{} line.
           sha=$(echo "$refs" | awk -v t="refs/tags/$tag" '$2 == t {l = $1} $2 == t "^{}" {p = $1} END {print p ? p : l}')
           echo "Rebuilding $tag ($sha) for cortex $CORTEX_VERSION."
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          { echo "tag=$tag"; echo "sha=$sha"; echo "final=true"; } >> "$GITHUB_OUTPUT"
       # The image jobs run this workflow file but build the *tag's* Dockerfile.
       # On a dispatch those two can be releases apart: v0.1.1's Dockerfile
       # predates the named `runtime` and `train` stages, so `--target runtime`
@@ -209,14 +210,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.release-tag.outputs.tag }}
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
-        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository_owner }}/argus-forge
           labels: org.opencontainers.image.revision=${{ needs.release-tag.outputs.sha }}
@@ -224,9 +225,9 @@ jobs:
             type=semver,pattern={{version}},value=${{ needs.release-tag.outputs.tag }}
             type=semver,pattern={{major}}.{{minor}},value=${{ needs.release-tag.outputs.tag }}
             # Only a final release moves `latest`. The trigger is `v*`, so
-            # without this guard a `v0.2.0-rc1` tag would silently repoint every
-            # `:latest` user (README quickstart, compose) onto a candidate.
-            type=raw,value=latest,enable=${{ !contains(needs.release-tag.outputs.tag, '-') }}
+            # without this guard a `v0.2.0-rc1` or `v0.2.0rc1` tag would silently
+            # repoint every `:latest` user (README quickstart, compose) onto a candidate.
+            type=raw,value=latest,enable=${{ needs.release-tag.outputs.final == 'true' }}
       # The base image has no git, so the version is passed in via build-arg
       # (SETUPTOOLS_SCM_PRETEND_VERSION) rather than read from .git history.
       # Derived from the tag itself, not from steps.meta.outputs.version: the
@@ -290,7 +291,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
-        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository_owner }}/argus-forge
           # One image name, two variants: the -train suffix (0.2.0-train,
@@ -311,7 +312,7 @@ jobs:
             # Same guard as the thin image: only a final release moves
             # `latest-train`; suffix repeated because a per-tag attribute
             # overrides the global flavor rather than composing with it.
-            type=raw,value=latest,suffix=-train,enable=${{ !contains(needs.release-tag.outputs.tag, '-') }}
+            type=raw,value=latest,suffix=-train,enable=${{ needs.release-tag.outputs.final == 'true' }}
       # Derived from the tag, not steps.meta.outputs.version — same reasoning as
       # the publish-image job's version step above (non-semver v* tags make that
       # output fall back to the literal "latest", which is not PEP 440).

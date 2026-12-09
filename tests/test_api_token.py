@@ -109,10 +109,14 @@ def test_loopback_runs_open_without_a_token(loopback: TestClient, export_factory
     assert loopback.get("/health").json()["api_token_required"] is False
 
 
-def test_create_app_binds_loopback_by_default(tmp_path: Path, export_factory: ExportFactory) -> None:
-    export = export_factory(n=1)
+@pytest.mark.parametrize("path", ["/run", "/config", "/inspect"])
+def test_create_app_without_a_host_is_closed(tmp_path: Path, path: str) -> None:
+    """An embedder or a direct uvicorn can't tell forge its bind, so the token is required: cortex's default."""
     with TestClient(create_app(export_root=str(tmp_path))) as c:
-        assert c.post("/inspect", json={"export_dir": str(export)}).status_code == 200
+        resp = c.post(path, json={})
+        assert resp.status_code == 503
+        assert API_TOKEN_ENV in resp.json()["detail"]
+        assert c.get("/health").json()["api_token_required"] is True
 
 
 def test_a_set_token_is_required_on_loopback_too(

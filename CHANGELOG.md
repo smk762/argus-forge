@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Every request but a read (`GET`, `HEAD`, `OPTIONS`), which today is `POST /inspect`, `POST /config`, `POST /run` and
   `POST /run/{id}/cancel`, needs `Authorization: Bearer $ARGUS_FORGE_API_TOKEN`. One app-wide argus-cortex
   `server.api_token` dependency covers routes added later too. With the token unset, `serve` on its default loopback
-  bind stays open, and a server bound anywhere else answers those requests with **503**. With it set, it is required
+  bind stays open, and a server bound anywhere else answers those requests with **503**, as does an app built by
+  `create_app()` with no `host` (an embedder, or a direct `uvicorn`), which cannot know its bind and so is closed. With it set, it is required
   on loopback too (a missing or wrong one is 401). Demo-safe mode and the cross-site guard are unchanged and still
   answer first. `GET /health` reports `api_token_required`; the trainer never inherits the token.
   **Upgrading:** the image binds `0.0.0.0` inside the container, so **every compose and `docker run` deployment

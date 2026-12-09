@@ -348,7 +348,7 @@ so a route added later is covered without being named.
 | Bind | Token unset | Token set |
 | ---- | ----------- | --------- |
 | loopback (`serve`'s default) | open: a local trainer needs no setup | required (a missing or wrong one is 401) |
-| anything else (`--host 0.0.0.0`, the image) | every write is **503** naming the variable | required (401) |
+| anything else (`--host 0.0.0.0`, the image), or `create_app()` given no `host` | every write is **503** naming the variable | required (401) |
 
 Once set, the token is required on loopback too: a same-host reverse proxy or tunnel makes every caller look
 loopback, and setting the token is how that closes. The value is read on every request (environment, then the

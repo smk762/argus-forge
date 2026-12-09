@@ -49,9 +49,10 @@ default; write routes need a service token off loopback"): `server.DEFAULT_BIND`
   `POST /inspect`, `POST /config`, `POST /run` and `POST /run/{id}/cancel`. It is one app-wide dependency
   (`server/app.py` `create_app`), so a route added later is covered without being named. Nothing is exempt: forge has
   no `/admin/unload`.
-- `create_app(host=...)` takes the bind address (`DEFAULT_BIND` by default) and passes `is_loopback_host(host)` as
-  `open_without_token`; `serve` hands it `--host`, whose default is now cortex's `DEFAULT_BIND` rather than forge's
-  own literal. With the token unset, a loopback-bound server is open and any other is `503`; with it set, it is
+- `create_app(host=...)` takes the bind address and passes `is_loopback_host(host)` as `open_without_token`. With no
+  `host` (an embedder, or `uvicorn` run on the factory directly) the app cannot know its bind, so it is closed, as
+  cortex's `api_token` defaults. `serve` always hands it `--host`, whose default is now cortex's `DEFAULT_BIND`
+  rather than forge's own literal, and the image's `CMD` passes `--host 0.0.0.0`. With the token unset, a loopback-bound server is open and any other is `503`; with it set, it is
   required everywhere, loopback included. A missing or wrong token is `401`.
 - The variable is `ARGUS_FORGE_API_TOKEN` (`peers.peer_token_env("forge")`), read through cortex's settings on every
   request, so the suite file works on a host and rotation needs no restart. Forge declares no `Setting`s, so it is

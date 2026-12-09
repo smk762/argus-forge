@@ -42,7 +42,7 @@ def test_every_write_route_is_refused_or_known_safe_under_readonly(tmp_path: Pat
     A new write route outside /run (a /train, an /upload) fails here until it is
     moved under /run or added to READONLY_OPEN_WRITES with the reason it is safe.
     """
-    app = create_app(export_root=str(tmp_path), allow_run=False)
+    app = create_app(host="127.0.0.1", export_root=str(tmp_path), allow_run=False)
     routes = _write_routes(app)
     assert routes, "no write routes found: the walk is broken"
     with TestClient(app) as client:

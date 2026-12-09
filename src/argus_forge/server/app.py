@@ -67,8 +67,9 @@ Every request but a read (``GET``, ``HEAD``, ``OPTIONS``) needs
 :func:`~argus_cortex.server.api_token`, one app-wide dependency, so a route
 added later is covered without being named): ``/inspect``, ``/config``, ``/run``
 and ``/run/{id}/cancel`` today. Once the token is set it is required on loopback
-too; with none set a write is ``503``, unless the app binds loopback (*host*,
-``127.0.0.1`` by default), where a local trainer keeps working with no setup.
+too; with none set a write is ``503``, unless the app was told it binds
+loopback (*host*; ``serve`` passes its ``--host``, ``127.0.0.1`` by default),
+where a local trainer keeps working with no setup. Without *host* it is closed.
 Demo-safe mode and the cross-site guard are middleware, so they answer first;
 the token is a separate layer, not a replacement. ``GET /health`` reports
 ``api_token_required``.
@@ -89,7 +90,6 @@ from argus_cortex.fs import PathRefused, safe_join
 try:
     from argus_cortex import settings as suite_settings
     from argus_cortex.server import (
-        DEFAULT_BIND,
         FALSY,
         TRUTHY,
         WriteGuard,
@@ -363,7 +363,7 @@ def create_app(
     state_dir: str | None = None,
     idempotency_retention_s: float | None = None,
     max_active_runs: int | None = None,
-    host: str = DEFAULT_BIND,
+    host: str | None = None,
 ) -> FastAPI:
     """Create the forge FastAPI application.
 
@@ -400,7 +400,9 @@ def create_app(
 
     *host* is the address the server binds (``serve --host``). Every request but
     a read needs ``Authorization: Bearer $ARGUS_FORGE_API_TOKEN``; with the token
-    unset, that is a 503 unless *host* is loopback (argus-cortex ADR-0012).
+    unset, that is a 503 unless *host* names a loopback address (argus-cortex
+    ADR-0012). Not passed, the app cannot know its bind (an embedder, a direct
+    ``uvicorn``), so it is closed: cortex's default.
     """
     raw_state = state_dir or os.environ.get(STATE_DIR_ENV) or None
     registry = JobRegistry(Path(raw_state) if raw_state else None)
@@ -434,7 +436,8 @@ def create_app(
     # Every route but a read needs the service token, /run (code execution on
     # the host) and /config included. Without a token only a loopback-bound
     # server runs open; once one is set it is required on loopback too.
-    open_without_token = is_loopback_host(host)
+    # No host given: closed, as cortex's api_token defaults.
+    open_without_token = host is not None and is_loopback_host(host)
     app = FastAPI(
         title="Argus Forge",
         description="Training bridge: curated exports in, ready-to-run LoRA training configs out.",

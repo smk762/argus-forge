@@ -84,8 +84,12 @@ services:
       - ${FORGE_OUTPUT_PATH:-./out}:/data/out
       # The host-wide GPU lock, shared with every argus GPU service on this host
       # (argus-lens and argus-curator mount the same default) for the `lease`
-      # coordinator and the broker's `lease` fallback.
-      - ${ARGUS_GPU_LOCK_DIR:-/tmp/argus-gpu}:/run/argus-gpu
+      # coordinator and the broker's `lease` fallback. The directory is
+      # root:argus 2770 (argus-cortex docs/gpu.md, ADR-0014), made at boot by the
+      # tmpfiles.d line `d /run/argus-gpu 2770 root argus -`; forge reaches it
+      # through the argus group (group_add below). A world-writable directory
+      # (the old /tmp/argus-gpu, 1777) still works, but cortex warns.
+      - ${ARGUS_GPU_LOCK_DIR:-/run/argus-gpu}:/run/argus-gpu
       # Run records (ARGUS_FORGE_STATE_DIR above).
       - forge-state:/var/lib/argus-forge
       # Train target: keep the multi-GB Hugging Face base-checkpoint download
@@ -103,6 +107,11 @@ services:
     # which never reaps non-asyncio children — zombies for the container's
     # lifetime without an init.
     init: true
+    # The argus group (gid 8120), so the uid-1000 forge user can create and lock
+    # the GPU lock file in the root:argus 2770 directory above. It reaches
+    # nothing else here: the suite file, which shares the group, is never mounted.
+    group_add:
+      - "8120"
     # Live training (train target + ARGUS_FORGE_READONLY=0) needs the GPU
     # passed through — uncomment (requires nvidia-container-toolkit):
     # gpus: all

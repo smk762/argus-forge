@@ -85,7 +85,7 @@ only under the `-train` suffix (`ghcr.io/smk762/argus-forge:<version>-train`, `:
 
 ```bash
 docker run --rm --init --gpus all --shm-size=8g \
-  -e ARGUS_FORGE_READONLY=0 \
+  -e ARGUS_FORGE_READONLY=0 -e ARGUS_FORGE_API_TOKEN \
   -p 127.0.0.1:8103:8103 -v /path/to/out:/data/out \
   ghcr.io/smk762/argus-forge:latest-train
 # or locally (uncomment `gpus: all` in docker-compose.yaml first):
@@ -94,8 +94,9 @@ docker run --rm --init --gpus all --shm-size=8g \
 
 - **The posture flip stays deliberate.** The train image *also* defaults to `ARGUS_FORGE_READONLY=1`;
   carrying a trainer is what makes flipping it meaningful, not automatic. An armed `/run` executes a forged
-  script with no auth — treat reaching the port as shell access on the host (see
-  [demo-safe mode](#demo-safe-mode-no-training)). The command above binds loopback for exactly that
+  script: anyone holding the [service token](#service-token) has shell access on the host (see
+  [demo-safe mode](#demo-safe-mode-no-training)). The image binds `0.0.0.0` inside the container, so every
+  write needs `ARGUS_FORGE_API_TOKEN` (above, passed from your shell). The command above binds loopback for exactly that
   reason; publish wider (`-p 8103:8103`) only on a trusted network — docker's port publishing bypasses
   ufw-style host firewalls, so "the firewall will catch it" is not a safety net.
 - **kohya only.** OneTrainer is driven from its own UI, and the diffusers `train.sh` expects a diffusers
@@ -198,13 +199,14 @@ Start the FastAPI micro-server on **:8103** (peer to lens :8100, curator :8101, 
 argus-forge serve --cors --export-root /data/out
 ```
 
-`serve` listens on `--host 127.0.0.1 --port 8103` by default: loopback only, so studio on the same machine
-reaches it and nothing else does. `POST /run` is enabled, forge has no authentication, and [reaching an
+`serve` listens on `--host 127.0.0.1 --port 8103` by default (argus-cortex's `DEFAULT_BIND`): loopback
+only, so studio on the same machine reaches it and nothing else does. `POST /run` is enabled, and [reaching an
 enabled `/run` is equivalent to shell access](#demo-safe-mode-no-training), so listening on **every
-interface** is an explicit choice, for a trusted network, and is best paired with `--no-run` (configs only):
+interface** is an explicit choice, needs the [service token](#service-token), and is best paired with
+`--no-run` (configs only):
 
 ```bash
-argus-forge serve --host 0.0.0.0 --no-run --cors --export-root /data/out
+ARGUS_FORGE_API_TOKEN=... argus-forge serve --host 0.0.0.0 --no-run --cors --export-root /data/out
 ```
 
 `--export-root` is **required** by the API: a request's `export_dir` is untrusted, so it must name a
@@ -249,7 +251,7 @@ argus-forge serve --cors-any --cors-origin https://demo.example --no-run --expor
 
 | Route | Purpose |
 | ----- | ------- |
-| `GET /health` | argus-cortex's `ServiceHealth` (`service`, `version`, `status`, `started_at`, `read_only`, `capabilities`, `peer`) plus forge's `export_root` and `training`; always 200, and not in the OpenAPI document |
+| `GET /health` | argus-cortex's `ServiceHealth` (`service`, `version`, `status`, `started_at`, `read_only`, `capabilities`, `peer`) plus forge's `export_root`, `training` and `api_token_required`; always 200, and not in the OpenAPI document |
 | `GET /trainers` | supported trainers + emitted files |
 | `POST /inspect` | look at an export dir (counts, manifest, suggested params) |
 | `POST /config` | render configs; `dry_run: true` returns contents without writing |
@@ -336,6 +338,26 @@ an unparseable or sub-1 value falls back to 1); the 409 then names the oldest ac
 
 > The local CLI `argus-forge run` streams live in your terminal and is independent of the server registry.
 
+### Service token
+
+Every request but a read (`GET`, `HEAD`, `OPTIONS`) needs `Authorization: Bearer $ARGUS_FORGE_API_TOKEN`:
+today `POST /inspect`, `POST /config`, `POST /run` and `POST /run/{id}/cancel`. It is one app-wide check
+(argus-cortex's `server.api_token`, [ADR-0011](docs/adr/0011-require-a-service-token-for-every-write-route-off-loopback.md)),
+so a route added later is covered without being named.
+
+| Bind | Token unset | Token set |
+| ---- | ----------- | --------- |
+| loopback (`serve`'s default) | open: a local trainer needs no setup | required (a missing or wrong one is 401) |
+| anything else (`--host 0.0.0.0`, the image) | every write is **503** naming the variable | required (401) |
+
+Once set, the token is required on loopback too: a same-host reverse proxy or tunnel makes every caller look
+loopback, and setting the token is how that closes. The value is read on every request (environment, then the
+suite settings file), so rotating it needs no restart, and it is never passed to the trainer. `GET /health`
+reports `api_token_required`, so a UI can ask for the token before a refused write. Demo-safe mode and the
+cross-site guard below still answer first: the token is a layer on them, not a way past them. Callers
+(argus-studio, argus-mint) send the same value; argus-cortex's `peers.peer_auth_headers("forge", url)` reads
+it as `ARGUS_FORGE_API_TOKEN`.
+
 ### Demo-safe mode (no training)
 
 `POST /run` executes a script on the host. It runs a forged `train.sh` on the shared dataset volume — the
@@ -360,9 +382,10 @@ forget.
 Demo-safe also means **write**-safe: `POST /config` renders only with `"dry_run": true`. A `/config` that asks
 to write (`dry_run` false or left out) is refused with the same **403**, before forge looks at the export dir,
 rather than quietly rendered as a preview a caller could mistake for a write and go on to train from
-([#52](https://github.com/smk762/argus-forge/issues/52)). Forge has no authentication,
-so on a publicly reachable host an ordinary `curl` would otherwise overwrite the curator's
-`metadata.jsonl` and leave an executable `train.sh` behind on shared storage.
+([#52](https://github.com/smk762/argus-forge/issues/52)). Anyone who may write
+to forge (anyone who reaches a loopback-bound `serve` with no [service token](#service-token) set, or anyone
+holding the token) could otherwise overwrite the curator's `metadata.jsonl` and leave an executable `train.sh`
+behind on shared storage.
 
 `GET /health` reports `"training": "enabled" | "disabled"`, so a frontend can disable its train button up
 front rather than discovering the refusal by clicking it. **Both published images turn this mode on by

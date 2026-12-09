@@ -2,7 +2,7 @@
 
 Routes:
 
-    GET  /health           -> argus-cortex ServiceHealth + {export_root, training}
+    GET  /health           -> argus-cortex ServiceHealth + {export_root, training, api_token_required}
     GET  /trainers         -> list[TrainerInfo]
     POST /inspect          -> DatasetInfo    (read-only look at an export dir)
     POST /config           -> ForgeResult    (render configs; dry_run for preview)
@@ -61,6 +61,17 @@ never writes to the shared volume, and a caller that wanted a write is told so
 rather than handed a preview it could mistake for one. The mode is
 advertised on ``GET /health`` as ``training``, so a frontend can disable its
 train button rather than discovering the 403 by clicking it.
+
+Every request but a read (``GET``, ``HEAD``, ``OPTIONS``) needs
+``Authorization: Bearer $ARGUS_FORGE_API_TOKEN`` (argus-cortex's
+:func:`~argus_cortex.server.api_token`, one app-wide dependency, so a route
+added later is covered without being named): ``/inspect``, ``/config``, ``/run``
+and ``/run/{id}/cancel`` today. Once the token is set it is required on loopback
+too; with none set a write is ``503``, unless the app binds loopback (*host*,
+``127.0.0.1`` by default), where a local trainer keeps working with no setup.
+Demo-safe mode and the cross-site guard are middleware, so they answer first;
+the token is a separate layer, not a replacement. ``GET /health`` reports
+``api_token_required``.
 """
 
 from __future__ import annotations
@@ -77,7 +88,17 @@ from argus_cortex.fs import PathRefused, safe_join
 
 try:
     from argus_cortex import settings as suite_settings
-    from argus_cortex.server import FALSY, TRUTHY, WriteGuard, cross_site_refuse, env_flag
+    from argus_cortex.server import (
+        DEFAULT_BIND,
+        FALSY,
+        TRUTHY,
+        WriteGuard,
+        api_token,
+        api_token_required,
+        cross_site_refuse,
+        env_flag,
+        is_loopback_host,
+    )
     from argus_cortex.service import install_health
     from fastapi import Depends, FastAPI, Header, HTTPException, Response
     from fastapi.responses import JSONResponse, StreamingResponse
@@ -91,6 +112,7 @@ from argus_forge.core import forge_config
 from argus_forge.emitters import TRAINER_INFO
 from argus_forge.manifest import inspect_export, resolve_export_dir
 from argus_forge.models import (
+    API_TOKEN_ENV,
     ARGUS_ROOT_ENV,
     CORS_ORIGINS_ENV,
     LEGACY_ROOT_ENV,
@@ -341,6 +363,7 @@ def create_app(
     state_dir: str | None = None,
     idempotency_retention_s: float | None = None,
     max_active_runs: int | None = None,
+    host: str = DEFAULT_BIND,
 ) -> FastAPI:
     """Create the forge FastAPI application.
 
@@ -374,6 +397,10 @@ def create_app(
     *trusted_hosts* (default ``FORGE_TRUSTED_HOSTS``) names the hosts this server
     is reached by, so a page it serves itself (``/docs``) can write when it is
     reached by a DNS name; IP literals and ``localhost`` need no entry.
+
+    *host* is the address the server binds (``serve --host``). Every request but
+    a read needs ``Authorization: Bearer $ARGUS_FORGE_API_TOKEN``; with the token
+    unset, that is a 503 unless *host* is loopback (argus-cortex ADR-0012).
     """
     raw_state = state_dir or os.environ.get(STATE_DIR_ENV) or None
     registry = JobRegistry(Path(raw_state) if raw_state else None)
@@ -404,11 +431,16 @@ def create_app(
             finally:
                 await registry.shutdown()
 
+    # Every route but a read needs the service token, /run (code execution on
+    # the host) and /config included. Without a token only a loopback-bound
+    # server runs open; once one is set it is required on loopback too.
+    open_without_token = is_loopback_host(host)
     app = FastAPI(
         title="Argus Forge",
         description="Training bridge: curated exports in, ready-to-run LoRA training configs out.",
         version=__version__,
         lifespan=lifespan,
+        dependencies=[Depends(api_token(API_TOKEN_ENV, open_without_token=open_without_token))],
     )
 
     @app.exception_handler(_RunActive)
@@ -532,7 +564,12 @@ def create_app(
         version=__version__,
         capabilities=["training"] if allow_run else [],
         read_only=not allow_run,
-        extra=lambda: health_extra,
+        # api_token_required is read per call: the token is read per request too,
+        # so setting or rotating it needs no restart.
+        extra=lambda: {
+            **health_extra,
+            "api_token_required": api_token_required(API_TOKEN_ENV, open_without_token),
+        },
     )
 
     @app.get("/trainers", response_model=list[TrainerInfo])

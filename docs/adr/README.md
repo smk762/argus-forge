@@ -21,5 +21,6 @@ accepted ADR is never edited: a change of mind is a new ADR that supersedes it, 
 | [0008](0008-keep-studio-parity-through-a-committed-fixture.md) | Keep heuristics and the kohya emitter in parity with argus-studio through a committed fixture | proposed | 2026-11-17 |
 | [0009](0009-read-pose-dominance-from-curators-manifest-only.md) | Read pose dominance from curator's manifest only; never compute pose or call argus-puppet | proposed | 2026-11-21 |
 | [0010](0010-bind-loopback-by-default-and-make-every-interface-an-opt-in.md) | Bind forge to loopback by default; every interface is an explicit opt-in | proposed | 2026-12-06 |
+| [0011](0011-require-a-service-token-for-every-write-route-off-loopback.md) | Require a service token for every write route, and on loopback once it is set | proposed | 2026-12-09 |
 
 `0000-template.md` is the template, not a decision.

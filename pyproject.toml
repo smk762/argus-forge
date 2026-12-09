@@ -29,21 +29,21 @@ dependencies = [
     # the consent:<release_sha256> subject ref curator writes into a consented
     # speech row's provenance. Capped below the next untested minor: cortex is pre-1.0, where a
     # minor bump may break. The bare package pulls only pydantic.
-    "argus-cortex>=0.19,<0.20",
+    "argus-cortex>=0.20.0,<0.21",
 ]
 
 [project.optional-dependencies]
 # argus-cortex[server] carries the suite's shared write-guard and env-flag
 # helpers (argus_cortex.server); it pulls starlette, which fastapi provides too.
-server = ["fastapi>=0.110", "uvicorn>=0.27", "python-multipart>=0.0.7", "argus-cortex[server]>=0.19,<0.20"]
+server = ["fastapi>=0.110", "uvicorn>=0.27", "python-multipart>=0.0.7", "argus-cortex[server]>=0.20.0,<0.21"]
 # The GPU lease a run takes: [remote] is the argus-iris broker client (httpx),
 # [yaml] reads gpu-tenant.yaml, [gpu] is NVML for the peak-VRAM report. Without
 # it the broker (ARGUS_GPU_BROKER_URL) cannot lease, and no peak is reported.
-gpu = ["argus-cortex[gpu,remote,yaml]>=0.19,<0.20"]
+gpu = ["argus-cortex[gpu,remote,yaml]>=0.20.0,<0.21"]
 cli = ["typer>=0.12", "rich>=13.0"]
 # httpx2 is starlette's TestClient transport (starlette >=1.x imports it; plain httpx is deprecated there).
 # The certifi floor is the first bundle without the compromised emSign ECC Root CA - G3 (see CHANGELOG 0.2.0).
-dev = ["pytest>=8.0", "argus-cortex[remote,yaml]>=0.19,<0.20", "pytest-asyncio>=0.23", "ruff==0.15.16", "httpx>=0.27", "httpx2>=2.7", "certifi>=2026.10.19"]
+dev = ["pytest>=8.0", "argus-cortex[remote,yaml]>=0.20.0,<0.21", "pytest-asyncio>=0.23", "ruff==0.15.16", "httpx>=0.27", "httpx2>=2.7", "certifi>=2026.10.19"]
 
 [project.scripts]
 argus-forge = "argus_forge.cli:app"

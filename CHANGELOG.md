@@ -89,6 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Demo-safe mode refuses a writing `/config` (#52).** With training disabled, a `POST /config` whose
   `dry_run` is false or omitted is now a 403 (as `/run` is) instead of a 200 dry run with a warning, so no
   caller mistakes a preview for a write. Send `"dry_run": true` to render. argus-studio already does.
+- Package metadata: Trove `Topic ::` classifiers, so PyPI lists the package under its subject. They reach PyPI with the next release.
 
 ### Added
 

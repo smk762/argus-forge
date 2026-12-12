@@ -10,6 +10,20 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
 authors = [{ name = "smk762" }]
+keywords = [
+    "lora",
+    "lora-training",
+    "kohya-ss",
+    "onetrainer",
+    "diffusers",
+    "stable-diffusion",
+    "sdxl",
+    "training-config",
+    "dataset-export",
+    "captions",
+    "training-pipeline",
+    "argus-suite",
+]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -54,6 +68,7 @@ Documentation = "https://docs.dragonhound.dev/packages/forge/"
 Repository = "https://github.com/smk762/argus-forge"
 Issues = "https://github.com/smk762/argus-forge/issues"
 Changelog = "https://github.com/smk762/argus-forge/blob/dev/CHANGELOG.md"
+"Argus suite" = "https://dragonhound.dev/#suite"
 
 [tool.hatch.version]
 source = "vcs"

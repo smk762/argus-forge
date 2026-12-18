@@ -14,12 +14,20 @@ the trainer checkout lives, which GPU and model cache): every loader, shell and
 interpreter hook is refused. The child inherits the server's environment less
 the suite's own secrets (:data:`SECRET_ENV_KEYS`). This is defence-in-depth, not
 a sandbox.
+
+The suite settings file (:mod:`argus_cortex.settings`) is read inside this
+process and never copied into ``os.environ`` (forge does not call
+``settings.apply()``), so nothing in it, tokens included, reaches the child's
+environment; ``tests/test_suite_settings.py`` holds that. Forge's container is
+not given the file at all (no compose file mounts it): the trainer could read it
+from disk.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import os
 import signal
 import uuid
@@ -29,9 +37,9 @@ import structlog
 from argus_cortex.gpu import GpuCoordinator
 
 from argus_forge import gpu
-from argus_forge.emitters import TRAINER_INFO
+from argus_forge.emitters import LORA_LOCATORS, TRAINER_INFO
 from argus_forge.manifest import FORGE_DIR_NAME, resolve_export_dir
-from argus_forge.models import RUN_ENV_KEYS, ForgeError, RunEvent, RunRequest
+from argus_forge.models import API_TOKEN_ENV, RUN_ENV_KEYS, ForgeError, RunArtifact, RunEvent, RunRequest
 
 logger = structlog.get_logger()
 
@@ -44,13 +52,23 @@ RUNNABLE_TRAINERS: tuple[str, ...] = tuple(t for t, info in TRAINER_INFO.items()
 # The suite's own credentials in the server's environment. A trainer script
 # never needs them, and it runs third-party code (sd-scripts, pip packages), so
 # they are dropped from the environment it inherits.
-SECRET_ENV_KEYS: frozenset[str] = frozenset({"ARGUS_GPU_BROKER_TOKEN", "ARGUS_ADMIN_TOKEN", "AI_AUDIT_API_TOKEN"})
+SECRET_ENV_KEYS: frozenset[str] = frozenset(
+    {"ARGUS_GPU_BROKER_TOKEN", "ARGUS_ADMIN_TOKEN", "AI_AUDIT_API_TOKEN", API_TOKEN_ENV}
+)
 
 
 def child_env(req: RunRequest) -> dict[str, str]:
-    """The trainer's environment: the server's own, less :data:`SECRET_ENV_KEYS`, plus the request's allowed keys."""
+    """The trainer's environment: the server's own, less :data:`SECRET_ENV_KEYS`, plus the request's allowed keys.
+
+    The allow-list is enforced here as well as in :func:`prepare_run`, because a
+    caller that passes ``resolved=`` to :func:`astream_run` skips that check: a
+    request key outside :data:`RUN_ENV_KEYS` never reaches the trainer.
+    """
     base = {k: v for k, v in os.environ.items() if k not in SECRET_ENV_KEYS}
-    return {**base, **req.env}
+    dropped = sorted(k for k in req.env if k not in RUN_ENV_KEYS)
+    if dropped:
+        logger.warning("run_env_keys_dropped", keys=dropped)
+    return {**base, **{k: v for k, v in req.env.items() if k in RUN_ENV_KEYS}}
 
 
 # Bytes read per stdout pull. Reading in chunks (not readline) means no single
@@ -89,6 +107,44 @@ def prepare_run(req: RunRequest) -> tuple[list[str], str]:
             f"no forged config to run at {script} — run `argus-forge config {export_dir} --trainer {req.trainer}` first"
         )
     return ["bash", str(script)], str(script.parent)
+
+
+_HASH_CHUNK = 1 << 20
+
+
+def lora_artifact(req: RunRequest) -> RunArtifact:
+    """The LoRA a finished run of *req* left behind: where, its sha256 and size.
+
+    The location is read from the config forged for ``req.trainer`` (see
+    :data:`~argus_forge.emitters.LORA_LOCATORS`), i.e. the same file the trainer
+    read. Blocking (it hashes a file of hundreds of MB), so async callers hop to a
+    thread. Raises :class:`ForgeError` when the config names no output or the
+    file is not there.
+    """
+    locate = LORA_LOCATORS.get(req.trainer)
+    if locate is None:
+        raise ForgeError(f"trainer {req.trainer!r} has no known LoRA output")
+    export_dir = resolve_export_dir(req.export_dir)
+    path = locate(export_dir / FORGE_DIR_NAME / req.trainer)
+    if not path.is_absolute():
+        # Relative to the trainer's own cwd (its checkout), which forge doesn't know.
+        raise ForgeError(f"the forged config names a relative LoRA output ({path}); forge cannot tell where it is")
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with path.open("rb") as fh:
+            while chunk := fh.read(_HASH_CHUNK):
+                digest.update(chunk)
+                size += len(chunk)
+    except FileNotFoundError as exc:
+        raise ForgeError(f"no LoRA at {path}, where the forged config says the trainer writes it") from exc
+    except OSError as exc:
+        raise ForgeError(f"cannot read the LoRA at {path}: {exc}") from exc
+    try:
+        export_path: str | None = path.relative_to(export_dir).as_posix()
+    except ValueError:
+        export_path = None
+    return RunArtifact(path=str(path), export_path=export_path, sha256=digest.hexdigest(), size_bytes=size)
 
 
 async def _iter_output_lines(stream: asyncio.StreamReader) -> AsyncIterator[str]:

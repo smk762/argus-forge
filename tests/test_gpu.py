@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -14,10 +15,12 @@ from argus_cortex.gpu import GpuLease, GpuLeaseTimeout, NullCoordinator
 from argus_cortex.gpu_broker import BrokerCoordinator
 from argus_cortex.gpu_wire import load_tenant_manifest
 from conftest import forge_stub
+from fastapi.testclient import TestClient
 
 from argus_forge import gpu
 from argus_forge.models import RunEvent, RunRequest
 from argus_forge.runner import astream_run
+from argus_forge.server.app import create_app
 
 MANIFEST = Path(__file__).resolve().parent.parent / "gpu-tenant.yaml"
 
@@ -78,6 +81,21 @@ def test_unset_env_means_no_gating() -> None:
     assert isinstance(gpu.coordinator(), NullCoordinator)
 
 
+# docker-compose.yaml passes every optional GPU setting as `${VAR:-}`, so an unset one arrives as "".
+_COMPOSE_EMPTY = ("ARGUS_GPU_COORDINATOR", "ARGUS_GPU_LEASE_TIMEOUT_S", "ARGUS_GPU_BROKER_TOKEN", gpu.VRAM_ENV)
+
+
+@pytest.mark.parametrize("broker_url", ["", "http://broker.invalid:8120"])
+def test_compose_empty_strings_read_as_unset(monkeypatch: pytest.MonkeyPatch, broker_url: str) -> None:
+    """An empty coordinator still auto-selects (broker when a URL is set, else none); empty numbers keep defaults."""
+    monkeypatch.chdir(MANIFEST.parent)
+    for name in _COMPOSE_EMPTY:
+        monkeypatch.setenv(name, "")
+    monkeypatch.setenv("ARGUS_GPU_BROKER_URL", broker_url)
+    assert isinstance(gpu.coordinator(), BrokerCoordinator if broker_url else NullCoordinator)
+    assert gpu.train_vram_mb() == gpu.DEFAULT_TRAIN_VRAM_MB
+
+
 @pytest.mark.parametrize(
     ("raw", "want"), [("", gpu.DEFAULT_TRAIN_VRAM_MB), ("10000", 10000), ("lots", 22000), ("-1", 22000)]
 )
@@ -111,9 +129,12 @@ async def test_lease_is_released_before_the_terminal_event(tmp_path: Path) -> No
     """Whoever acts on `exit` (an argus-proof eval) must find the GPU already free."""
     coord = _Recording()
     export = forge_stub(tmp_path, "kohya", "true\n")
+    released_at_exit: list[list[type[BaseException] | None]] = []
     async for ev in astream_run(RunRequest(export_dir=str(export), trainer="kohya"), coordinator=coord):
         if ev.type == "exit":
-            assert coord.exits == [None]
+            released_at_exit.append(list(coord.exits))
+    assert released_at_exit == [[None]]  # exactly one exit event, and the lease was already released at it
+    assert coord.exits == [None]
 
 
 async def test_failed_run_is_reported_to_the_coordinator(tmp_path: Path) -> None:
@@ -178,6 +199,24 @@ async def test_peak_vram_is_the_drop_below_the_launch_baseline(monkeypatch: pyte
     assert lease.peak_vram_mb == 11000
 
 
+async def _raising_stop(_task: asyncio.Task[None] | None) -> None:
+    raise RuntimeError("sampler stop failed")
+
+
+async def test_lease_is_released_when_stopping_the_sampler_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failing sampler stop must not skip the release, on a clean body or a failing one."""
+    monkeypatch.setattr(gpu, "_stop", _raising_stop)
+    clean = _Recording()
+    with pytest.raises(RuntimeError, match="sampler stop failed"):
+        async with gpu.lease_training(clean, "r"):
+            pass
+    failing = _Recording()
+    with pytest.raises(RuntimeError, match="sampler stop failed"):
+        async with gpu.lease_training(failing, "r"):
+            raise ValueError("body failed")
+    assert (clean.exits, failing.exits) == ([None], [ValueError])
+
+
 def _broker(log: list[tuple[str, dict]], *, lease_route: bool = True) -> BrokerCoordinator:
     def handle(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else {}
@@ -226,3 +265,78 @@ async def test_broker_without_lease_routes_falls_back(tmp_path: Path) -> None:
     )
     assert "[argus-forge] GPU lease granted via fallback" in [e.message for e in events]
     assert events[-1].type == "exit" and events[-1].returncode == 0
+
+
+def test_the_broker_url_alone_selects_the_broker_with_the_committed_manifest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """argus-cortex 0.15: no ARGUS_GPU_COORDINATOR, no manifest path; the URL and ./gpu-tenant.yaml suffice."""
+    monkeypatch.chdir(MANIFEST.parent)  # the image's copy is /app/gpu-tenant.yaml, cortex's second candidate
+    monkeypatch.setenv("ARGUS_GPU_BROKER_URL", "http://broker.invalid:8120")
+    coord = gpu.coordinator()
+    assert isinstance(coord, BrokerCoordinator)
+    assert coord.tenant == gpu.TENANT
+    assert coord.manifest == load_tenant_manifest(MANIFEST)
+
+
+class _FakeBroker:
+    """The broker's tenant routes, recording what reached them."""
+
+    def __init__(self, *, down: bool = False) -> None:
+        self.calls: list[tuple[str, str]] = []
+        self.manifests: list[dict] = []
+        self.down = down
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if self.down:
+            raise httpx.ConnectError("refused", request=request)
+        self.calls.append((request.method, request.url.path))
+        if request.method == "POST" and request.url.path == "/tenants":
+            self.manifests.append(json.loads(request.content))
+            return httpx.Response(200, json={"tenant": gpu.TENANT})
+        if request.method == "DELETE" and request.url.path == f"/tenants/{gpu.TENANT}":
+            return httpx.Response(204)
+        return httpx.Response(404)
+
+
+def _use_broker(monkeypatch: pytest.MonkeyPatch, broker: _FakeBroker) -> None:
+    coord = BrokerCoordinator(
+        "http://broker.invalid:8120",
+        tenant=gpu.TENANT,
+        manifest=load_tenant_manifest(MANIFEST),
+        async_transport=httpx.MockTransport(broker),
+        detect_container=False,
+    )
+    monkeypatch.setattr(gpu, "_cached_coordinator", lambda: coord)
+
+
+def test_the_server_registers_at_startup_and_signs_off_at_shutdown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lifespan registers the process's coordinator (the one runs lease from) and unregisters on the way out."""
+    broker = _FakeBroker()
+    _use_broker(monkeypatch, broker)
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
+        deadline = time.monotonic() + 5
+        while ("POST", "/tenants") not in broker.calls:
+            assert time.monotonic() < deadline, "never registered"
+            time.sleep(0.01)
+        assert client.get("/health").status_code == 200
+    assert broker.calls[-1] == ("DELETE", f"/tenants/{gpu.TENANT}")
+    assert broker.manifests[0]["tenant"] == gpu.TENANT
+    assert [k["kind"] for k in broker.manifests[0]["kinds"]] == [gpu.LEASE_KIND_TRAIN]
+
+
+def test_a_down_broker_never_stops_the_server_starting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _use_broker(monkeypatch, _FakeBroker(down=True))
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
+        assert client.get("/health").status_code == 200
+
+
+def test_an_unusable_coordinator_never_stops_the_server_starting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bad ARGUS_GPU_COORDINATOR is logged at startup and left for the first run's error event."""
+    monkeypatch.setenv("ARGUS_GPU_COORDINATOR", "borker")
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
+        assert client.get("/health").status_code == 200

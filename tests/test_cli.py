@@ -128,6 +128,14 @@ def test_run_exit_status_mapping() -> None:
     assert _run_exit_status(0, True) == 1  # error seen -> never report success
 
 
+def test_schema_default_is_the_checkouts_file_from_any_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`argus-forge schema --check` finds the committed schema when run outside the repo root."""
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["schema", "--check"])
+    assert result.exit_code == 0, result.output
+    assert not (tmp_path / "schema").exists()
+
+
 def test_schema_write_and_check(tmp_path: Path) -> None:
     out = tmp_path / "schema.json"
     assert runner.invoke(app, ["schema", "--output", str(out)]).exit_code == 0
@@ -171,6 +179,19 @@ def test_serve_passes_export_root(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_serve_warns_when_no_export_root(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "No export root" in _serve_kwargs(monkeypatch, [])["_stderr"]
+
+
+@pytest.mark.parametrize(("argv", "host"), [([], "127.0.0.1"), (["--host", "0.0.0.0"], "0.0.0.0")])
+def test_serve_binds_loopback_unless_told_otherwise(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], host: str
+) -> None:
+    """An enabled /run is unauthenticated code execution: every interface is an explicit opt-in."""
+    bound: dict = {}
+    monkeypatch.setattr("argus_forge.server.create_app", lambda **_: object())
+    monkeypatch.setattr("uvicorn.run", lambda *_, **kw: bound.update(kw))
+    result = runner.invoke(app, ["serve", *argv])
+    assert result.exit_code == 0, result.output
+    assert bound["host"] == host
 
 
 def test_serve_export_root_env_silences_the_warning(monkeypatch: pytest.MonkeyPatch) -> None:

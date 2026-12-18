@@ -239,11 +239,19 @@ def inspect(
     category: str | None = Option(
         None, "--category", help=f"Override manifest category: {'|'.join(TARGET_CATEGORIES)}"
     ),
-    as_json: bool = Option(False, "--json", help="Print DatasetInfo as JSON"),
+    as_json: bool = Option(False, "--json", help="Print DatasetInfo (SpeechDataset for a speech export) as JSON"),
+    held_out: Path | None = Option(
+        None, "--held-out", help="Speech: the held-out export of the same split (refused if it shares a speaker)"
+    ),
 ) -> None:
-    """Summarise an export dir: images, captions, manifest, suggested params."""
+    """Summarise an export dir: images, captions, manifest, suggested params (or a speech export's clips)."""
     from argus_forge.manifest import inspect_export
     from argus_forge.models import ForgeError
+    from argus_forge.speech import is_speech_export
+
+    if is_speech_export(export_dir) or held_out is not None:
+        _inspect_speech(export_dir, held_out, as_json)
+        return
 
     try:
         info, _ = inspect_export(export_dir, category=category)  # type: ignore[arg-type]
@@ -271,6 +279,32 @@ def inspect(
     )
 
 
+def _inspect_speech(export_dir: Path, held_out: Path | None, as_json: bool) -> None:
+    from argus_forge.models import ForgeError
+    from argus_forge.speech import read_speech_export
+
+    try:
+        ds = read_speech_export(export_dir, held_out_dir=held_out)
+    except ForgeError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    if as_json:
+        typer.echo(ds.model_dump_json(indent=2))
+        return
+    typer.echo(f"Speech export: {ds.export_dir}")
+    typer.echo(f"  manifest: speech v{ds.speech_manifest_version}, {ds.missing_from_disk} missing")
+    typer.echo(f"  train:    {len(ds.clips)} clips, {ds.hours:.2f} h, {len(ds.speakers)} speakers")
+    typer.echo(f"  held out: {len(ds.held_out)} clips")
+    typer.echo(f"  language: {', '.join(ds.languages) or '-'}")
+    tp = ds.target_profile
+    typer.echo(f"  profile:  {tp.target_category} / {tp.target_backend or '-'}")
+    for src in ds.sources:
+        typer.echo(f"  source:   {src.corpus} ({src.license or 'no licence'}, {src.provenance.kind}) x{src.clips}")
+    if ds.transcript_edits:
+        typer.echo(f"  note:     {ds.transcript_edits} transcript(s) edited since export; the .txt wins")
+    typer.echo("  emit:     no speech trainer yet (XTTS-v2 is argus-forge#56)")
+
+
 @app.command()
 def trainers() -> None:
     """List supported trainers and what forge emits for each."""
@@ -282,38 +316,51 @@ def trainers() -> None:
         typer.echo(f"{'':12s}   {info.notes}")
 
 
-DEFAULT_SCHEMA_PATH = Path("schema/forge-wire.schema.json")
+SCHEMA_REL_PATH = Path("schema/forge-wire.schema.json")
+
+
+def default_schema_path() -> Path:
+    """The committed wire schema of the checkout this module runs from, whatever the cwd.
+
+    The schema is not package data: it lives at the repo root, two levels above
+    ``src/argus_forge/``. Without a ``schema/`` dir there (an installed wheel),
+    it falls back to ``schema/forge-wire.schema.json`` under the cwd.
+    """
+    repo_schema = Path(__file__).resolve().parents[2] / SCHEMA_REL_PATH
+    return repo_schema if repo_schema.parent.is_dir() else SCHEMA_REL_PATH
 
 
 @app.command()
 def schema(
-    output: Path = Option(DEFAULT_SCHEMA_PATH, "--output", "-o", help="Where to write the JSON Schema"),
+    output: Path | None = Option(
+        None, "--output", "-o", help=f"Where to write the JSON Schema [default: the checkout's {SCHEMA_REL_PATH}]"
+    ),
     check: bool = Option(False, "--check", help="Exit non-zero if the committed schema is stale (for CI)"),
 ) -> None:
     """Emit the wire-contract JSON Schema consumers codegen against."""
-    import json
+    from argus_cortex.wire import sync_schema
 
-    from argus_forge.models import wire_schema
+    from argus_forge.models import render_wire_schema
 
-    rendered = json.dumps(wire_schema(), indent=2, sort_keys=True) + "\n"
+    if output is None:
+        output = default_schema_path()
 
-    if check:
-        existing = output.read_text(encoding="utf-8") if output.exists() else ""
-        if existing != rendered:
-            typer.echo(f"{output} is stale — run `argus-forge schema` and commit the result.", err=True)
-            raise typer.Exit(1)
-        typer.echo(f"{output} is up to date.")
-        return
-
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(rendered, encoding="utf-8")
-    typer.echo(f"Wrote wire schema -> {output}")
+    result = sync_schema(render_wire_schema(), output, check=check, command="argus-forge schema")
+    typer.echo(result.message, err=not result.ok)
+    if not result.ok:
+        raise typer.Exit(1)
 
 
 @app.command()
 def serve(
     port: int = Option(8103, "--port", "-p", help="Port to listen on"),
-    host: str = Option("0.0.0.0", "--host", help="Host to bind to"),
+    host: str | None = Option(
+        None,
+        "--host",
+        help="Host to bind to; loopback by default (0.0.0.0 for every interface: then every write needs "
+        "ARGUS_FORGE_API_TOKEN)",
+        show_default=False,
+    ),
     cors: bool = Option(False, "--cors", help="Enable CORS for the localhost:3000 studio frontend"),
     cors_origin: list[str] = Option(
         [], "--cors-origin", help="Allowed CORS origin (repeatable; implies CORS; or FORGE_CORS_ORIGINS)"
@@ -331,7 +378,12 @@ def serve(
     no_run: bool = Option(
         False,
         "--no-run",
-        help="Demo-safe mode: /config renders (dry-run only) but /run is refused with 403. Or ARGUS_FORGE_READONLY=1.",
+        help="Demo-safe mode: /run and a non-dry /config are refused with 403. Or ARGUS_FORGE_READONLY=1.",
+    ),
+    state_dir: str | None = Option(
+        None,
+        "--state-dir",
+        help="Keep run records here so a restart doesn't forget them (or ARGUS_FORGE_STATE_DIR); unset: in memory",
     ),
 ) -> None:
     """Start the argus-forge micro-server (FastAPI) on :8103."""
@@ -341,9 +393,16 @@ def serve(
         typer.echo("Server requires: pip install argus-forge[server]", err=True)
         raise typer.Exit(1) from _exc
 
+    from argus_cortex import settings as suite_settings
+    from argus_cortex.server import DEFAULT_BIND, is_loopback_host
+
     from argus_forge.core import env_path_map
-    from argus_forge.models import ARGUS_ROOT_ENV, CORS_ORIGINS_ENV, LEGACY_ROOT_ENV, ForgeError
+    from argus_forge.models import API_TOKEN_ENV, ARGUS_ROOT_ENV, CORS_ORIGINS_ENV, LEGACY_ROOT_ENV, ForgeError
     from argus_forge.server import create_app, env_readonly
+
+    # argus-cortex's DEFAULT_BIND (loopback), resolved here rather than as the
+    # option's default so importing the CLI never needs the server extra.
+    host = host or DEFAULT_BIND
 
     _configure_logging(logging.INFO)
     try:
@@ -371,7 +430,13 @@ def serve(
         )
     if readonly:
         typer.echo(
-            "Demo-safe mode: /run is refused with 403 and /config renders dry-run only (nothing is written).",
+            "Demo-safe mode: /run, and a /config that isn't a dry run, are refused with 403 (nothing is written).",
+            err=True,
+        )
+    if not is_loopback_host(host) and not suite_settings.get(API_TOKEN_ENV):
+        typer.echo(
+            f"Bound off loopback with no {API_TOKEN_ENV}: every request but a read (/inspect, /config, /run) "
+            "is refused with 503 until it is set.",
             err=True,
         )
     if not resolved_root:
@@ -386,6 +451,8 @@ def serve(
         cors_allow_any=cors_any,
         export_root=export_root,
         allow_run=not readonly,
+        state_dir=state_dir,
+        host=host,
     )
     uvicorn.run(application, host=host, port=port)
 

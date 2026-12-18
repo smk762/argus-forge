@@ -1,6 +1,6 @@
 UV ?= uv
 
-.PHONY: help install lint format test build clean
+.PHONY: help install lint format contracts test build clean
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -16,6 +16,9 @@ lint:  ## Ruff check + format check
 format:  ## Ruff autoformat + autofix
 	$(UV)x ruff@0.15.16 format src/ tests/
 	$(UV)x ruff@0.15.16 check --fix src/ tests/
+
+contracts:  ## Import contracts (.importlinter)
+	PYTHONPATH=src $(UV)x --from 'import-linter==2.17' lint-imports --no-cache
 
 test:  ## Run the test suite
 	$(UV) run --no-sync pytest --tb=short -q

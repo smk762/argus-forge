@@ -17,6 +17,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 from typing import Literal
 
 # Re-exported: the rest of forge (and consumers) import the taxonomy from here.
+from argus_cortex.provenance import Provenance
 from argus_cortex.taxonomy import (  # noqa: F401
     TARGET_CATEGORIES,
     TARGET_STYLES,
@@ -53,6 +54,32 @@ def manifest_major(version: str) -> str:
     return version.split(".", 1)[0]
 
 
+def check_inside_export_root(field: str, value: str) -> None:
+    """Refuse *value* unless it is a non-empty posix path relative to, and inside, the export root.
+
+    Curator manifests name files under the export root by a relative posix path
+    (``exported_path``, a speech row's ``transcript_path``) that forge joins onto
+    the export dir it was given. An absolute path, ``..``, the root itself, or a
+    Windows spelling (backslash, drive, UNC) would join to somewhere else.
+    """
+    if not value.strip():
+        raise ValueError(f"{field} is empty")
+    rel = PurePosixPath(value)
+    win = PureWindowsPath(value)
+    if (
+        rel.is_absolute()
+        or ".." in rel.parts
+        # "." / "./" normalise to no parts: the export root itself, not a file in it.
+        or not rel.parts
+        # The curator writes posix paths; a backslash or drive/UNC prefix is a
+        # Windows path that a native join would treat as traversal or another root.
+        or "\\" in value
+        or win.drive
+        or win.is_absolute()
+    ):
+        raise ValueError(f"{field} {value!r} must be a relative path inside the export root")
+
+
 # Caption sidecar extension (argus-lens writes these next to the images).
 CAPTION_EXT = ".txt"
 
@@ -74,6 +101,19 @@ CORS_ORIGINS_ENV = "FORGE_CORS_ORIGINS"
 # from the server's own host:port (e.g. /docs) may write only when that host is
 # an IP literal, localhost, or listed here: argus-cortex's DNS-rebinding guard.
 TRUSTED_HOSTS_ENV = "FORGE_TRUSTED_HOSTS"
+# Directory the server keeps run records in (one JSON file per run), so a
+# restart doesn't forget them. Unset: runs are kept in memory only.
+STATE_DIR_ENV = "ARGUS_FORGE_STATE_DIR"
+# Seconds a POST /run Idempotency-Key is remembered (default 24 h); a key whose
+# run is still active is kept regardless. See argus_forge.server.idempotency.
+IDEMPOTENCY_RETENTION_ENV = "ARGUS_FORGE_IDEMPOTENCY_RETENTION_S"
+# How many runs may be active (queued for a GPU lease, or running) at once;
+# default 1, so a second POST /run is a 409 while one is active.
+MAX_ACTIVE_RUNS_ENV = "ARGUS_FORGE_MAX_ACTIVE_RUNS"
+# Service token every request but a read needs (argus-cortex ADR-0012, forge ADR-0011):
+# argus-cortex's peer_token_env("forge"), so one suite-file line reaches forge and its callers.
+# Unset, a server bound off loopback refuses those requests with 503.
+API_TOKEN_ENV = "ARGUS_FORGE_API_TOKEN"
 
 # Every env var the server reads. Tests clear these so a value exported in a
 # developer's shell cannot decide whether the security tests pass.
@@ -84,11 +124,28 @@ SERVER_ENV_VARS: tuple[str, ...] = (
     READONLY_ENV,
     CORS_ORIGINS_ENV,
     TRUSTED_HOSTS_ENV,
+    STATE_DIR_ENV,
+    IDEMPOTENCY_RETENTION_ENV,
+    MAX_ACTIVE_RUNS_ENV,
+    API_TOKEN_ENV,
 )
 
 
 class ForgeError(RuntimeError):
     """A user-facing failure: bad input dir, unreadable manifest, bad request."""
+
+
+class PoseLabels(BaseModel):
+    """The primary person's coarse body-pose labels on a curator 2.7+ row (argus-puppet's rules).
+
+    Plain strings, not literals: ``unknown`` is a real reading (the joints a rule
+    needs were not confident), and a value a newer puppet adds must not make a
+    manifest unreadable. Forge only counts these; it never re-derives them.
+    """
+
+    stance: str | None = None
+    arms: str | None = None
+    facing: str | None = None
 
 
 class ManifestRow(BaseModel):
@@ -112,6 +169,13 @@ class ManifestRow(BaseModel):
     primary_face_pose: str | None = None
     score: float = 0.0
     similar_group: int = 0
+    # Curator 2.7+: argus-puppet's body pose for the primary person. Absent on
+    # older rows (read as null). ``pose_cluster`` is a *scan-level* cluster id
+    # (0 the largest in the curator scan, not the export); null when the pose
+    # was unusable, not checked, or the scan was not clustered. Forge only
+    # counts them, for the pose-dominance warning (:mod:`argus_forge.pose`).
+    pose_labels: PoseLabels | None = None
+    pose_cluster: int | None = None
 
     @model_validator(mode="after")
     def _check_exported_path(self) -> ManifestRow:
@@ -127,28 +191,172 @@ class ManifestRow(BaseModel):
         written beside the result.
         """
         if self.exported_path is not None:
-            if not self.exported_path.strip():
-                raise ValueError("exported_path is empty")
-            rel = PurePosixPath(self.exported_path)
-            win = PureWindowsPath(self.exported_path)
-            if (
-                rel.is_absolute()
-                or ".." in rel.parts
-                # "." / "./" normalise to no parts: the export root itself, not a file in it.
-                or not rel.parts
-                # The curator writes posix paths; a backslash or drive/UNC prefix is a
-                # Windows path that a native join would treat as traversal or another root.
-                or "\\" in self.exported_path
-                or win.drive
-                or win.is_absolute()
-            ):
-                raise ValueError(f"exported_path {self.exported_path!r} must be a relative path inside the export root")
+            check_inside_export_root("exported_path", self.exported_path)
         elif manifest_major(self.manifest_version) in MAJORS_REQUIRING_EXPORTED_PATH:
             raise ValueError(
                 f"manifest_version {self.manifest_version} row has no exported_path "
                 "— the manifest is malformed; re-export with argus-curator"
             )
+        if self.target_profile.modality != "image":
+            # Curator writes a speech export's rows to speech_manifest.jsonl, never
+            # here; forge's image heuristics are keyed by image categories only.
+            raise ValueError(
+                f"target_profile.modality is {self.target_profile.modality!r}: manifest.jsonl holds image rows "
+                "(a speech export's rows are in speech_manifest.jsonl)"
+            )
         return self
+
+
+# ---------------------------------------------------------------------------
+# Speech: curator's speech_manifest.jsonl (argus-curator#187, forge#58)
+# ---------------------------------------------------------------------------
+
+# Major versions of curator's speech manifest this build understands. Curator
+# stamps every SpeechManifestRow with SPEECH_MANIFEST_VERSION, which moves
+# independently of the image MANIFEST_VERSION under the same rule (major =
+# breaking, minor = additive). 1.x: every key present, null when empty.
+SUPPORTED_SPEECH_MANIFEST_MAJORS: tuple[str, ...] = ("1",)
+
+SplitPart = Literal["train", "held_out"]
+
+
+class SpeechManifestRow(BaseModel):
+    """One line of curator's ``speech_manifest.jsonl`` (``SpeechManifestRow`` 1.x).
+
+    Unknown keys are ignored so a minor version with extra columns still parses;
+    an unknown major is refused up front by
+    :func:`argus_forge.speech.read_speech_manifest`. Curator writes a row only for
+    a clip whose transfer and ``<stem>.txt`` transcript both succeeded.
+
+    ``exported_path`` / ``transcript_path`` (relative to the export root) and
+    their ``*_abs_path`` twins are curator's de-collided destinations, never to
+    be re-derived from ``rel_path``. ``age`` is the corpus's label, never an
+    estimate; forge carries it and decides nothing on it.
+    """
+
+    speech_manifest_version: str
+    modality: Literal["speech"]
+    rel_path: str
+    abs_path: str
+    exported_path: str
+    exported_abs_path: str
+    transcript_path: str
+    transcript_abs_path: str
+    target_profile: TargetProfile
+    transcript: str
+    duration_s: float = Field(ge=0)
+    sample_rate: int = Field(gt=0)
+    channels: int = Field(gt=0)
+    speaker_id: str | None = None
+    speaker_label: str | None = None
+    speaker_cluster: str | None = None
+    speaker_mismatch: bool = False
+    accent: str | None = None
+    language: str | None = None
+    gender: str | None = None
+    age: str | None = None
+    score: float = 0.0
+    similar_group: int = 0
+    split: SplitPart | None = None
+    corpus: str
+    license: str
+    provenance: Provenance
+    consent_release_sha256: str | None = None
+    consent_record_sha256: str | None = None
+
+    @model_validator(mode="after")
+    def _check_paths(self) -> SpeechManifestRow:
+        """The paths forge joins onto the export dir stay inside it, and the transcript pairs with its clip.
+
+        Curator writes ``<stem>.txt`` beside the exported clip; a transcript
+        elsewhere, or under another stem, would pair text with the wrong audio.
+        """
+        check_inside_export_root("exported_path", self.exported_path)
+        check_inside_export_root("transcript_path", self.transcript_path)
+        clip, text = PurePosixPath(self.exported_path), PurePosixPath(self.transcript_path)
+        if text != clip.with_suffix(CAPTION_EXT):
+            raise ValueError(
+                f"transcript_path {self.transcript_path!r} is not the <stem>{CAPTION_EXT} beside "
+                f"exported_path {self.exported_path!r}"
+            )
+        if self.target_profile.modality != "speech":
+            raise ValueError(f"target_profile.modality is {self.target_profile.modality!r}, not 'speech'")
+        return self
+
+
+class SpeechClip(BaseModel):
+    """One training (or held-out) clip, resolved on disk: what a speech emitter reads.
+
+    ``audio`` and ``transcript_file`` are the clip and its ``<stem>.txt`` under
+    the export dir as forge sees it (curator's ``exported_path`` /
+    ``transcript_path`` joined onto it). ``exported_abs_path`` is curator's own
+    absolute path, kept for the record: under a container it names the file in
+    curator's filesystem, not forge's. ``text`` is what the ``.txt`` holds on
+    disk (an edit after export wins over the manifest's ``transcript``).
+    """
+
+    audio: str
+    transcript_file: str
+    exported_path: str
+    exported_abs_path: str
+    rel_path: str
+    text: str
+    duration_s: float
+    sample_rate: int
+    channels: int
+    speaker: str | None = None
+    speaker_label: str | None = None
+    speaker_cluster: str | None = None
+    accent: str | None = None
+    language: str | None = None
+    gender: str | None = None
+    split: SplitPart | None = None
+
+
+class SpeechSource(BaseModel):
+    """Where a set of clips came from: one ``(corpus, license, provenance)`` and how many clips carry it."""
+
+    corpus: str
+    license: str
+    provenance: Provenance
+    consent_release_sha256: str | None = None
+    consent_record_sha256: str | None = None
+    clips: int = 0
+
+
+class SpeechDataset(BaseModel):
+    """A curator speech export read for training: the input a speech (TTS) emitter takes.
+
+    ``clips`` are the rows to train on (``split`` ``train`` or null) whose clip
+    and transcript are both on disk. ``held_out`` are the reference clips from a
+    separate held-out export (or ``held_out`` rows found in this one), never
+    trained on. ``sources`` carries corpus, license and provenance into the run's
+    record.
+    """
+
+    export_dir: str
+    held_out_dir: str | None = None
+    speech_manifest_version: str
+    target_profile: TargetProfile
+    clips: list[SpeechClip] = Field(default_factory=list)
+    held_out: list[SpeechClip] = Field(default_factory=list)
+    # Rows whose clip or transcript is no longer on disk (left out of clips/held_out).
+    missing_from_disk: int = 0
+    # Transcripts whose .txt on disk differs from the manifest's transcript (the .txt wins).
+    transcript_edits: int = 0
+    sources: list[SpeechSource] = Field(default_factory=list)
+
+    @property
+    def hours(self) -> float:
+        return sum(c.duration_s for c in self.clips) / 3600.0
+
+    @property
+    def speakers(self) -> list[str]:
+        return sorted({c.speaker for c in self.clips if c.speaker is not None})
+
+    @property
+    def languages(self) -> list[str]:
+        return sorted({c.language for c in self.clips if c.language is not None})
 
 
 class TrainingParams(BaseModel):
@@ -322,6 +530,37 @@ class RunEvent(BaseModel):
 
 RunStatus = Literal["running", "succeeded", "failed", "cancelled"]
 
+# The one place forge decides whether a run is still active. A run is
+# ``running`` from the moment POST /run creates it until it ends, which
+# includes the time it waits (queued) for its argus-iris ``train`` lease, so a
+# queued run is active exactly like one whose trainer is going. Every other
+# status is terminal. ``test_jobs`` checks the two sets partition ``RunStatus``.
+ACTIVE_RUN_STATUSES: frozenset[RunStatus] = frozenset({"running"})
+TERMINAL_RUN_STATUSES: frozenset[RunStatus] = frozenset({"succeeded", "failed", "cancelled"})
+
+
+def run_is_active(status: str) -> bool:
+    """Whether a run in *status* is still active (queued for its GPU lease, or running)."""
+    return status in ACTIVE_RUN_STATUSES
+
+
+class RunArtifact(BaseModel):
+    """The LoRA a succeeded run left behind (``RunState.lora``, GET /run/{id}/lora).
+
+    Located from the forged config the run executed (kohya's ``output_dir`` +
+    ``output_name``, diffusers' ``--output_dir``), so a caller never has to know
+    a trainer's output layout, and hashed by forge once the trainer has exited.
+    """
+
+    # Absolute, as the trainer forge ran wrote it (the server's own view of the volume).
+    path: str
+    # *path* relative to the run's export_dir when it lies inside it (the usual
+    # case: ``forge/kohya/output/<name>.safetensors``), so a caller that mounts
+    # the shared volume elsewhere can still find it; None when it does not.
+    export_path: str | None = None
+    sha256: str
+    size_bytes: int
+
 
 class RunState(BaseModel):
     """A run's status in the server's job registry (GET /run/{id}, GET /runs).
@@ -343,6 +582,36 @@ class RunState(BaseModel):
     # Terminal detail — the launch/failure/cancel reason, when there is one — so
     # a poller can diagnose a ``failed``/``cancelled`` run without the event log.
     message: str | None = None
+    # The trained LoRA, set once a run has succeeded and its file was found and
+    # hashed (before ``status`` turns ``succeeded``, so a poller that sees
+    # ``succeeded`` sees this too). None for a dry run, or when the trainer
+    # exited 0 but left no file where its config said (``message`` says where).
+    lora: RunArtifact | None = None
+
+
+# The machine-readable ``code`` on POST /run's one-active-run 409, so a client
+# can tell it from the Idempotency-Key 409s (which carry no code).
+RUN_ACTIVE_CODE = "run_active"
+
+
+class ActiveRun(BaseModel):
+    """The run that blocks a new one (``RunActiveError.active_run``)."""
+
+    run_id: str
+    status: RunStatus
+
+
+class RunActiveError(BaseModel):
+    """POST /run's 409 body when a run is already active (queued for its GPU lease, or running).
+
+    ``detail`` is the human-readable message, a string like every other forge
+    error; ``code`` is always ``run_active``. The Idempotency-Key 409s are plain
+    ``{"detail": ...}`` with no ``code``.
+    """
+
+    detail: str
+    code: Literal["run_active"] = RUN_ACTIVE_CODE
+    active_run: ActiveRun
 
 
 class TrainerInfo(BaseModel):
@@ -362,6 +631,7 @@ class TrainerInfo(BaseModel):
 # Models that make up the HTTP/CLI wire contract, in schema order.
 WIRE_MODELS: tuple[type[BaseModel], ...] = (
     TargetProfile,
+    PoseLabels,
     ManifestRow,
     TrainingParams,
     ParamOverrides,
@@ -373,13 +643,26 @@ WIRE_MODELS: tuple[type[BaseModel], ...] = (
     ForgeResult,
     RunRequest,
     RunEvent,
+    RunArtifact,
     RunState,
+    ActiveRun,
+    RunActiveError,
     TrainerInfo,
 )
+
+
+WIRE_TITLE = "argus-forge wire contract"
 
 
 def wire_schema() -> dict:
     """Combined JSON Schema for forge's wire contract (all WIRE_MODELS), via argus-cortex's suite-wide builder."""
     from argus_cortex.wire import wire_schema as build
 
-    return build(WIRE_MODELS, title="argus-forge wire contract")
+    return build(WIRE_MODELS, title=WIRE_TITLE)
+
+
+def render_wire_schema() -> str:
+    """The committed ``schema/forge-wire.schema.json`` text, formatted by argus-cortex (``schema`` writes it)."""
+    from argus_cortex.wire import render_schema
+
+    return render_schema(WIRE_MODELS, title=WIRE_TITLE)

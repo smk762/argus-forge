@@ -1,4 +1,4 @@
-"""Checks behind CLAUDE.md's "Must never happen" table that no single feature test owns.
+"""Checks behind INVARIANTS.md's table that no single feature test owns.
 
 Each test guards a rule about the *shape* of the code, so that a change which
 breaks the rule fails here rather than relying on someone remembering it in review.
@@ -7,6 +7,7 @@ breaks the rule fails here rather than relying on someone remembering it in revi
 from __future__ import annotations
 
 import ast
+import configparser
 import importlib
 import pkgutil
 import re
@@ -41,7 +42,7 @@ def test_every_write_route_is_refused_or_known_safe_under_readonly(tmp_path: Pat
     A new write route outside /run (a /train, an /upload) fails here until it is
     moved under /run or added to READONLY_OPEN_WRITES with the reason it is safe.
     """
-    app = create_app(export_root=str(tmp_path), allow_run=False)
+    app = create_app(host="127.0.0.1", export_root=str(tmp_path), allow_run=False)
     routes = _write_routes(app)
     assert routes, "no write routes found: the walk is broken"
     with TestClient(app) as client:
@@ -89,6 +90,22 @@ def _delegates(node: ast.AST, cortex_module: str) -> bool:
     )
 
 
+# Cortex function names too generic to mean "a copy" when they are a *method* of a forge
+# class, with the cortex function they collide with. A module-level definition of the
+# same name is still a clash.
+GENERIC_METHOD_NAMES = {
+    "get": "argus_cortex.settings.get reads a setting; a store's get(id) is a lookup, not a copy of it",
+}
+
+# Forge classes that share a cortex name on purpose, with why they are not a copy.
+LENIENT_TWINS = {
+    "PoseLabels": (
+        "argus_cortex.pose_wire.PoseLabels is puppet's reply, with literal labels; forge's reads curator's "
+        "manifest with plain strings, so a label a newer puppet adds cannot make a manifest unreadable (ADR-0009)"
+    ),
+}
+
+
 def test_forge_does_not_reimplement_cortex() -> None:
     """No function or class in forge shares a name with one argus-cortex already provides.
 
@@ -100,14 +117,143 @@ def test_forge_does_not_reimplement_cortex() -> None:
     """
     cortex = _cortex_public_callables()
     assert "WriteGuard" in cortex and "wire_schema" in cortex, "cortex scan is broken"
+    assert set(GENERIC_METHOD_NAMES) <= set(cortex), "GENERIC_METHOD_NAMES names something cortex no longer has"
+    assert set(LENIENT_TWINS) <= set(cortex), "LENIENT_TWINS names something cortex no longer has"
     clashes = []
     for path in sorted(SRC.rglob("*.py")):
         if path.name == "_version.py":
             continue
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        methods = {id(n) for c in ast.walk(tree) if isinstance(c, ast.ClassDef) for n in c.body}
+        for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) and node.name in cortex:
                 if _delegates(node, cortex[node.name]):
+                    continue
+                if node.name in GENERIC_METHOD_NAMES and id(node) in methods:
+                    continue
+                if node.name in LENIENT_TWINS and isinstance(node, ast.ClassDef) and path.name == "models.py":
                     continue
                 rel = path.relative_to(SRC.parent)
                 clashes.append(f"{rel}:{node.lineno} {node.name} (cortex has {cortex[node.name]}.{node.name})")
     assert not clashes, "forge re-implements argus-cortex:\n" + "\n".join(clashes)
+
+
+# Imports that would mean forge measures or compares poses itself, or calls a service
+# (argus-puppet) rather than reading the manifest curator wrote. Forge's own HTTP need,
+# the GPU broker, goes through argus-cortex and is not imported here.
+POSE_FORBIDDEN_IMPORTS = {"argus_puppet", "numpy", "scipy", "sklearn", "httpx", "requests", "urllib", "aiohttp"}
+
+
+def test_forge_does_not_compute_pose_metrics_or_call_puppet() -> None:
+    """The pose-dominance warning only counts curator's ``pose_cluster`` / ``pose_labels``.
+
+    Pose embeddings, distances and clusters are argus-puppet's; a copy here would drift
+    from it. So no forge module imports puppet, a numeric stack, or an HTTP client, and
+    nothing names a puppet endpoint or setting.
+    """
+    found = []
+    for path in sorted(SRC.rglob("*.py")):
+        if path.name == "_version.py":
+            continue
+        rel = path.relative_to(SRC.parent)
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                roots = {a.name.split(".")[0] for a in node.names}
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                roots = {node.module.split(".")[0]}
+            else:
+                roots = set()
+            found += [f"{rel}:{node.lineno} imports {r}" for r in sorted(roots & POSE_FORBIDDEN_IMPORTS)]
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and re.search(r"PUPPET_URL|ARGUS_PUPPET|/pose\b", node.value)
+            ):
+                found.append(f"{rel}:{node.lineno} names a puppet endpoint or setting")
+    assert not found, "forge must read pose from curator's manifest, not compute it:\n" + "\n".join(found)
+
+
+# Top-level modules that are allowed to import cli or server. Everything else is a library
+# module and is named by entrypoints-on-top. __main__ is not in the tree today; if it is
+# added it is an entry point, not a library module.
+_ENTRY_POINT_STEMS = {"cli", "server", "__main__"}
+_CONTRACTS = Path(__file__).resolve().parents[1] / ".importlinter"
+
+
+def _contract_lines(value: str) -> list[str]:
+    return [line.strip() for line in value.splitlines() if line.strip()]
+
+
+def _top_level_modules() -> dict[str, str]:
+    """Map ``argus_forge.<name>`` to ``entrypoint`` or ``library``."""
+    found: dict[str, str] = {}
+    for path in sorted(SRC.iterdir()):
+        if path.name.startswith("_") or path.name in {"py.typed", "__init__.py"}:
+            continue
+        if path.suffix == ".py":
+            stem = path.stem
+        elif path.is_dir() and (path / "__init__.py").is_file():
+            stem = path.name
+        else:
+            continue
+        kind = "entrypoint" if stem in _ENTRY_POINT_STEMS else "library"
+        found[f"argus_forge.{stem}"] = kind
+    return found
+
+
+def test_import_contracts_match_the_package() -> None:
+    """``.importlinter`` names the modules that exist, so a new file is classified.
+
+    ``entrypoints-on-top`` cannot list ``argus_forge`` itself: that package contains
+    ``cli`` and ``server``, and import-linter skips a forbidden pair that overlaps.
+    ``package-root-not-an-entrypoint`` is that one module, with ``as_packages`` off.
+    The sibling contract is empty without ``include_external_packages``: an external
+    import is then absent from the graph and the contract passes while checking nothing.
+    A new emitter has to join the sibling layer above ``base``.
+    """
+    parser = configparser.ConfigParser(interpolation=None)
+    read = parser.read(_CONTRACTS)
+    assert read, f"{_CONTRACTS} is missing"
+    assert parser.get("importlinter", "root_package") == "argus_forge"
+    assert parser.get("importlinter", "include_external_packages") == "True"
+
+    for section in parser.sections():
+        if section.startswith("importlinter:contract:"):
+            assert "ignore_imports" not in parser[section], f"{section} has a baseline; this tree has no violation"
+
+    top = _top_level_modules()
+    library = {name for name, kind in top.items() if kind == "library"}
+    assert library, "no library modules found: the scan is broken"
+    assert {"argus_forge.cli", "argus_forge.server"} <= set(top)
+
+    entry = parser["importlinter:contract:entrypoints-on-top"]
+    assert set(_contract_lines(entry["source_modules"])) == library
+    assert set(_contract_lines(entry["forbidden_modules"])) == {"argus_forge.cli", "argus_forge.server"}
+
+    root = parser["importlinter:contract:package-root-not-an-entrypoint"]
+    assert set(_contract_lines(root["source_modules"])) == {"argus_forge"}
+    assert root.get("as_packages") == "False"
+    assert {"argus_forge.cli", "argus_forge.server", "argus_forge.server.**"} <= set(
+        _contract_lines(root["forbidden_modules"])
+    )
+
+    sibling = parser["importlinter:contract:no-sibling-argus-packages"]
+    assert set(_contract_lines(sibling["source_modules"])) == {"argus_forge"}
+    forbidden = set(_contract_lines(sibling["forbidden_modules"]))
+    assert "argus_cortex" not in forbidden
+    assert {"argus_curator", "argus_lens", "argus_proof", "argus_puppet", "argus_iris", "argus_studio"} <= forbidden
+    assert all("." not in name for name in forbidden), "an external forbidden module must be a top-level package"
+
+    layer_lines = _contract_lines(parser["importlinter:contract:emitters-layers"]["layers"])
+    assert len(layer_lines) == 2
+    siblings = {part.strip() for part in layer_lines[0].split("|")}
+    assert layer_lines[1] == "argus_forge.emitters.base"
+    impls: set[str] = set()
+    for path in (SRC / "emitters").iterdir():
+        if path.name.startswith("_") or path.name in {"py.typed", "base.py"}:
+            continue
+        if path.suffix == ".py":
+            impls.add(f"argus_forge.emitters.{path.stem}")
+        elif path.is_dir() and (path / "__init__.py").is_file():
+            impls.add(f"argus_forge.emitters.{path.name}")
+    assert siblings == impls

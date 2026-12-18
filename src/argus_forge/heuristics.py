@@ -82,7 +82,8 @@ def _with_derived_steps(params: TrainingParams) -> TrainingParams:
     return params.model_copy(
         update={
             "total_steps": total,
-            "optimizer_steps": math.ceil(total / max(1, params.batch_size)),
+            # Whole-number ceiling: float division loses the remainder once the total passes 2**53.
+            "optimizer_steps": -(-total // max(1, params.batch_size)),
         }
     )
 

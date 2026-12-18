@@ -17,18 +17,44 @@ services:
     # silently reuses whichever was built last — unsetting FORGE_BUILD_TARGET
     # alone would not bring the thin image back.
     image: argus-forge:${FORGE_BUILD_TARGET:-runtime}-local
+    # Published on the host's loopback only: with ARGUS_FORGE_READONLY=0 POST /run
+    # is code execution on the host. Set FORGE_BIND=0.0.0.0 (or one interface's
+    # address) to reach it from the LAN. Other containers on the compose network
+    # reach it at argus-forge:8103 either way, which is why the token below is
+    # needed even on loopback.
     ports:
-      - "${FORGE_PORT:-8103}:8103"
+      - "${FORGE_BIND:-127.0.0.1}:${FORGE_PORT:-8103}:8103"
+    # What a discovery layer (argus-iris's agents) reads to list this service:
+    # the name callers ask for, the package, and where its health route is.
+    labels:
+      argus.peer: forge
+      argus.service: argus-forge
+      argus.health: /health
+      argus.port: "8103"
     environment:
+      # The argus.peer label above, repeated for the process (it cannot read its
+      # own labels); /health reports it as `peer`.
+      ARGUS_PEER: forge
       # Containment root for request-supplied export_dir paths. Required — the
       # API refuses every /inspect, /config and /run without it.
       ARGUS_FORGE_EXPORT_ROOT: /data/out
+      # Run records (status, and a succeeded run's LoRA path + sha256), one JSON
+      # file per run, kept on the forge-state volume below so a restart or a
+      # recreate doesn't forget them.
+      ARGUS_FORGE_STATE_DIR: /var/lib/argus-forge
       # Demo-safe mode: /config renders (dry-run only) and POST /run is refused
       # with 403. Defaults ON because this image ships no trainer — no torch, no
-      # sd-scripts — so a run could only ever fail, and the port is published on
-      # 0.0.0.0 where a run would be real code execution on the host (see
-      # runner.py's trust note). Set to 0 only once you have mounted a trainer.
+      # sd-scripts — so a run could only ever fail, and with FORGE_BIND=0.0.0.0 the
+      # port is reachable from the LAN, where a run would be real code execution
+      # on the host (see runner.py's trust note). Set to 0 only once you have
+      # mounted a trainer.
       ARGUS_FORGE_READONLY: ${ARGUS_FORGE_READONLY:-1}
+      # Service token every request but a read needs (Authorization: Bearer):
+      # /inspect, /config, /run and /run/{id}/cancel. The image binds 0.0.0.0
+      # inside the container, so with this unset those requests are refused with
+      # 503. Set it in .env, and give the same value to forge's callers
+      # (argus-studio, argus-mint). Secret: .env only.
+      ARGUS_FORGE_API_TOKEN: ${ARGUS_FORGE_API_TOKEN:-}
       # Browser origins allowed to call the API (comma-separated). These are
       # *added* to the localhost:3000 studio frontend that --cors allows.
       # FORGE_CORS_ORIGINS: https://studio.example.com
@@ -49,14 +75,15 @@ services:
       # starts a run at once; `broker` asks argus-iris, and `lease` (the local
       # flock below) is what it falls back to when iris is down. Read only
       # when a run starts; rendering configs never takes a lease.
-      ARGUS_GPU_COORDINATOR: ${ARGUS_GPU_COORDINATOR:-none}
+      # Unset: the broker when ARGUS_GPU_BROKER_URL is set, else none.
+      # The broker URL and token come from .env: this container is never given
+      # the suite settings file, because the trainer shares it.
+      ARGUS_GPU_COORDINATOR: ${ARGUS_GPU_COORDINATOR:-}
       ARGUS_GPU_LEASE_PATH: /run/argus-gpu/argus-gpu.lock
       ARGUS_GPU_LEASE_TIMEOUT_S: ${ARGUS_GPU_LEASE_TIMEOUT_S:-}
       ARGUS_GPU_BROKER_URL: ${ARGUS_GPU_BROKER_URL:-}
       ARGUS_GPU_BROKER_TOKEN: ${ARGUS_GPU_BROKER_TOKEN:-}
       ARGUS_GPU_BROKER_FALLBACK: ${ARGUS_GPU_BROKER_FALLBACK:-lease}
-      ARGUS_GPU_TENANT_MANIFEST: ${ARGUS_GPU_TENANT_MANIFEST:-/app/gpu-tenant.yaml}
-      ARGUS_GPU_TENANT: ${ARGUS_GPU_TENANT:-}
       FORGE_GPU_VRAM_MB: ${FORGE_GPU_VRAM_MB:-}
     volumes:
       # The curator export dir forge reads, and writes <export>/forge/ into.
@@ -64,12 +91,18 @@ services:
       - ${FORGE_OUTPUT_PATH:-./out}:/data/out
       # The host-wide GPU lock, shared with every argus GPU service on this host
       # (argus-lens and argus-curator mount the same default) for the `lease`
-      # coordinator and the broker's `lease` fallback.
-      - ${ARGUS_GPU_LOCK_DIR:-/tmp/argus-gpu}:/run/argus-gpu
+      # coordinator and the broker's `lease` fallback. The directory is
+      # root:argus 2770 (argus-cortex docs/gpu.md, ADR-0014), made at boot by the
+      # tmpfiles.d line `d /run/argus-gpu 2770 root argus -`; forge reaches it
+      # through the argus group (group_add below). A world-writable directory
+      # (the old /tmp/argus-gpu, 1777) is refused (argus-cortex 0.21).
+      - ${ARGUS_GPU_LOCK_DIR:-/run/argus-gpu}:/run/argus-gpu
+      # Run records (ARGUS_FORGE_STATE_DIR above).
+      - forge-state:/var/lib/argus-forge
       # Train target: keep the multi-GB Hugging Face base-checkpoint download
-      # across container recreations — uncomment this and the `volumes:` block
-      # at the bottom (mirrors the README's `-v hf-cache:...` for docker run).
-      # - hf-cache:/root/.cache/huggingface
+      # across container recreations — uncomment this and `hf-cache:` in the
+      # `volumes:` block at the bottom (mirrors the README's `-v hf-cache:...`).
+      # - hf-cache:/home/forge/.cache/huggingface
     # Trainer dataloaders stage batches in /dev/shm (sd-scripts defaults to 8
     # workers) and docker's default is 64 MB — without this a live run dies
     # mid-epoch with "DataLoader worker killed by Bus error". Harmless for the
@@ -81,11 +114,17 @@ services:
     # which never reaps non-asyncio children — zombies for the container's
     # lifetime without an init.
     init: true
+    # The argus group (gid 8120), so the uid-1000 forge user can create and lock
+    # the GPU lock file in the root:argus 2770 directory above. It reaches
+    # nothing else here: the suite file, which shares the group, is never mounted.
+    group_add:
+      - "8120"
     # Live training (train target + ARGUS_FORGE_READONLY=0) needs the GPU
     # passed through — uncomment (requires nvidia-container-toolkit):
     # gpus: all
     restart: unless-stopped
 
-# Uncomment together with the hf-cache mount above.
-# volumes:
-#   hf-cache:
+volumes:
+  forge-state:
+  # Uncomment together with the hf-cache mount above.
+  # hf-cache:

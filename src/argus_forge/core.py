@@ -12,9 +12,10 @@ import shutil
 from pathlib import Path
 
 import structlog
+from argus_cortex.fs import is_within
 
 from argus_forge.emitters import EMITTERS, EmitContext
-from argus_forge.emitters.base import map_path
+from argus_forge.emitters.base import map_path_matched
 from argus_forge.heuristics import apply_overrides
 from argus_forge.manifest import (
     FORGE_DIR_NAME,
@@ -32,6 +33,7 @@ from argus_forge.models import (
     ForgeResult,
     ManifestRow,
 )
+from argus_forge.pose import pose_dominance_warning
 
 logger = structlog.get_logger()
 
@@ -95,15 +97,6 @@ def resolve_path_map(req_map: dict[str, str]) -> dict[str, str]:
     return merged
 
 
-def _within(root: Path, path: Path) -> bool:
-    """Whether *path* is *root* or lies under it, symlinks resolved."""
-    try:
-        probe = path.resolve()
-    except (ValueError, OSError, RuntimeError):
-        return False
-    return probe == root or root in probe.parents
-
-
 def collect_captions(
     export_dir: Path,
     rows: list[ManifestRow],
@@ -148,7 +141,7 @@ def collect_captions(
             continue
         # Fence before any probe of the untrusted path: checking existence first
         # would let the refused count reveal whether a file exists outside the root.
-        if root is not None and not _within(root, src_caption):
+        if root is not None and not is_within(root, src_caption):
             refused += 1
             continue
         if not src_caption.is_file():
@@ -190,6 +183,12 @@ def forge_config(req: ForgeRequest, *, caption_source_root: str | None = None) -
         warnings.append(
             f"manifest lists {info.manifest_rows} images but {info.image_count} were found — forging for what's on disk"
         )
+
+    # Curator 2.7+ rows carry puppet's pose cluster: warn when one pose dominates the
+    # images actually being trained (rows whose file is on disk). Warning only.
+    pose_note = pose_dominance_warning(row for row, dest in zip(rows, resolved, strict=True) if dest is not None)
+    if pose_note:
+        warnings.append(pose_note)
 
     collisions = exported_collisions(rows, resolved)
     for dest, rels in sorted(collisions.items()):
@@ -246,9 +245,9 @@ def forge_config(req: ForgeRequest, *, caption_source_root: str | None = None) -
 
     # A checkpoint from the manifest is a container path like everything else;
     # HF repo ids ("stabilityai/...") are not absolute and are left alone.
-    base_model_mapped = base_model.startswith("/") and map_path(base_model, path_map) != base_model
-    if base_model_mapped:
-        base_model = map_path(base_model, path_map)
+    base_model_mapped = False
+    if base_model.startswith("/"):
+        base_model, base_model_mapped = map_path_matched(base_model, path_map)
 
     trigger = req.trigger or slugify(export_dir.name)
     output_name = req.output_name or f"{slugify(export_dir.name)}-lora"

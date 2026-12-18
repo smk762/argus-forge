@@ -7,6 +7,201 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-18
+
+### Changed
+
+- **argus-cortex 0.22** (`>=0.22.0,<0.23`; was `>=0.20.0,<0.21`). A mistyped `ARGUS_FORGE_READONLY` still warns and keeps the guard
+  on: cortex's `env_flag` now raises on one, so forge checks the value first. A world-writable GPU lock directory (the
+  old `/tmp/argus-gpu`) is refused.
+- **BREAKING: every write route needs a service token, `ARGUS_FORGE_API_TOKEN`** (ADR-0011, argus-cortex ADR-0012).
+  Every request but a read (`GET`, `HEAD`, `OPTIONS`), which today is `POST /inspect`, `POST /config`, `POST /run` and
+  `POST /run/{id}/cancel`, needs `Authorization: Bearer $ARGUS_FORGE_API_TOKEN`. One app-wide argus-cortex
+  `server.api_token` dependency covers routes added later too. With the token unset, `serve` on its default loopback
+  bind stays open, and a server bound anywhere else answers those requests with **503**, as does an app built by
+  `create_app()` with no `host` (an embedder, or a direct `uvicorn`), which cannot know its bind and so is closed. With it set, it is required
+  on loopback too (a missing or wrong one is 401). Demo-safe mode and the cross-site guard are unchanged and still
+  answer first. `GET /health` reports `api_token_required`; the trainer never inherits the token.
+  **Upgrading:** the image binds `0.0.0.0` inside the container, so **every compose and `docker run` deployment
+  refuses `/inspect`, `/config` and `/run` with 503 until `ARGUS_FORGE_API_TOKEN` is set** in `.env` (compose passes
+  it through). Give the same value to each caller, which must send it: **argus-studio** (`forgeApi.ts`: `/inspect`,
+  `/config`, `/run`, `/run/{id}/cancel`) and **argus-mint** (`training_clients.py`: `/config`, `/run`). A public
+  demo-safe forge (argus-halo) loses anonymous `/inspect` and dry-run `/config`.
+- `argus-forge serve`'s default `--host` is argus-cortex's `server.DEFAULT_BIND` (still `127.0.0.1`), and it warns
+  at startup when it binds off loopback with no token.
+- **argus-cortex 0.20** (`>=0.20.0,<0.21`; was `>=0.19,<0.20`) for `server.api_token`. Cortex 0.20 also ships
+  `pose_wire.PoseLabels`; forge keeps its own manifest `PoseLabels` (plain strings, ADR-0009), now listed as a
+  deliberate twin in `test_rules::test_forge_does_not_reimplement_cortex`.
+- **The GPU lock directory moves to `/run/argus-gpu`, `root:argus` mode `2770`** (argus-cortex
+  [#294](https://github.com/smk762/argus-cortex/issues/294), [#316](https://github.com/smk762/argus-cortex/pull/316),
+  ADR-0014). The compose default for `ARGUS_GPU_LOCK_DIR` and `.env.example` change from `/tmp/argus-gpu`, and
+  compose adds the container to the `argus` group (`group_add: "8120"`) so the uid-1000 forge user can lock in it.
+  The suite settings file is still never mounted. A world-writable directory let any local account hold the lock
+  and stall every GPU job on the host; cortex still accepts one, with a warning.
+  **Upgrading:** create the directory with the tmpfiles.d line `d /run/argus-gpu 2770 root argus -` in
+  `/etc/tmpfiles.d/argus-gpu.conf`, then `sudo systemd-tmpfiles --create /etc/tmpfiles.d/argus-gpu.conf`
+  (`sudo groupadd --gid 8120 argus` first if the host lacks the group). If `.env` sets
+  `ARGUS_GPU_LOCK_DIR=/tmp/argus-gpu`, change it to `/run/argus-gpu`. Every GPU service on the host (curator,
+  lens, forge, retina) must switch together, or they lock different files and stop excluding each other.
+- CI calls argus-ci at its `v1.0.0` release, pinned by commit SHA, instead of the moving `@v1` tag; Dependabot proposes each later argus-ci release as a PR.
+- **`argus-forge serve` listens on `127.0.0.1` by default** (was `0.0.0.0`). Forge has no auth and an enabled
+  `POST /run` is code execution on the host, so every interface is now an explicit `--host 0.0.0.0`. **Behaviour
+  change:** a host serving the LAN from the CLI must pass it. The image's `CMD` passes `--host 0.0.0.0` (inside a
+  container loopback is unreachable), so `docker run` is unchanged and the port mapping decides exposure.
+- **Compose publishes the port on the host's loopback** (`${FORGE_BIND:-127.0.0.1}:${FORGE_PORT:-8103}:8103`).
+  Set `FORGE_BIND=0.0.0.0` in `.env` to reach forge from other machines; containers on the compose network are
+  unaffected. The README's `docker run` examples publish on `127.0.0.1` too.
+- The README no longer says a `succeeded` run always carries `lora`: `succeeded` is the trainer's exit 0, and a
+  trainer that wrote nothing still ends `succeeded` with no `lora`. Consumers check `lora`, not only `status`.
+- **argus-cortex 0.19** (`>=0.19,<0.20`; was `>=0.16.1,<0.17`), part of smk762/argus-cortex#212 and #209.
+  - The idempotency store's default clock is argus-cortex's `utc_now()` (the same aware-UTC `datetime`); forge's
+    own `_now()` copy is gone (#76).
+  - The suite settings file is parsed by cortex 0.19's stricter quoting: a quoted value ends at its matching quote
+    (`KEY="abc" # note` reads `abc`), and a line with no closing quote, or text after it other than a ` #` comment,
+    is skipped with a warning and reads as unset. Check the `ARGUS_GPU_*` and `ARGUS_FORGE_READONLY` lines of a host's
+    suite file when upgrading. An unparseable `ARGUS_FORGE_READONLY` line is the exception: it keeps demo-safe mode
+    on (see the suite-file bullet below), unless the environment sets the flag.
+  - `GET /health` is argus-cortex's `ServiceHealth`: `service_version`, `service`, `version`, `status`,
+    `started_at`, `wire`, `capabilities` (`["training"]` when runs are allowed, else empty), `checks`, `read_only`
+    (demo-safe mode), `build` and `peer`, plus forge's own `export_root` and `training`, unchanged. It is still
+    always 200 with `status: "ok"` (forge has no loading phase and no dependency checks), and
+    `GET /health?checks=0` answers the same. The route is no longer listed in `/openapi.json` or shown on `/docs`.
+  - The `ARGUS_GPU_*` settings (the broker URL and token, the coordinator, the lease path and timeout, the device)
+    are also read from the suite settings file (`~/.config/argus/suite.env`) when `argus-forge serve` runs
+    directly on a host and the environment leaves them unset or empty. A host whose suite file names a broker now
+    leases through it without setting anything for forge; `ARGUS_GPU_COORDINATOR=none` opts out. Forge never copies the
+    file into its environment, so the trainer still inherits none of the suite's tokens, and nothing else from the
+    file either (`test_suite_settings`).
+  - `ARGUS_FORGE_READONLY` is read from the suite file too when the environment does not set it, with the same
+    fail-safe rule: a value forge cannot parse keeps demo-safe mode on, whether it is an unrecognised word or a line
+    cortex skips (an unclosed quote such as `ARGUS_FORGE_READONLY="1`, or text after the closing quote). The file
+    can turn the mode on, never off against the environment.
+  - `.env.example` no longer lists `ARGUS_GPU_BROKER_FALLBACK`. The variable still works, and compose still
+    defaults it to `lease`.
+
+- **argus-cortex 0.14 → 0.15**, pinned `>=0.15,<0.16` (base, `server`, `gpu`, `dev`). `ARGUS_GPU_BROKER_URL` (and
+  `ARGUS_GPU_BROKER_TOKEN`) is all the broker needs: cortex selects it from the URL alone and finds the image's
+  `/app/gpu-tenant.yaml` itself. Compose no longer defaults `ARGUS_GPU_COORDINATOR` to `none` (it still passes an
+  explicit `none` or `lease` through) and drops `ARGUS_GPU_TENANT` and `ARGUS_GPU_TENANT_MANIFEST`; `.env.example`
+  leaves `ARGUS_GPU_COORDINATOR` commented out. **Behaviour change:** a host that set `ARGUS_GPU_BROKER_URL` without
+  `ARGUS_GPU_COORDINATOR` now leases from the broker; set `ARGUS_GPU_COORDINATOR=none` to keep starting runs at
+  once. A `.env` copied from the old `.env.example` still says `ARGUS_GPU_COORDINATOR=none`, which wins: delete that
+  line to use the broker by its URL alone.
+- **argus-cortex `>=0.13,<0.14`** (was `>=0.6,<0.10`): 0.12 added `TargetProfile.modality` and the speech
+  categories, 0.13 the `consent:<release_sha256>` subject ref curator writes into consented speech rows.
+  `schema/forge-wire.schema.json` is regenerated: `TargetProfile` gains `modality` and `target_category` admits
+  the speech categories (from cortex; argus-studio's generated types follow).
+- **Demo-safe mode refuses a writing `/config` (#52).** With training disabled, a `POST /config` whose
+  `dry_run` is false or omitted is now a 403 (as `/run` is) instead of a 200 dry run with a warning, so no
+  caller mistakes a preview for a write. Send `"dry_run": true` to render. argus-studio already does.
+- Package metadata: Trove `Topic ::` classifiers, so PyPI lists the package under its subject. They reach PyPI with the next release.
+
+### Added
+
+- Property-based tests (Hypothesis, a dev dependency): manifest paths, TOML output, path maps, the server's
+  export-dir check, the training heuristics and the log splitter (`tests/test_properties.py`), and two stateful
+  models, of the run registry (`tests/test_runs_model.py`) and of `Idempotency-Key` with a fake clock
+  (`tests/test_idempotency_model.py`). CI runs a fixed set of examples; `HYPOTHESIS_PROFILE=deep` hunts.
+- Compose: the `argus-forge` service carries the discovery labels `argus.peer: forge`,
+  `argus.service: argus-forge`, `argus.health: /health` and `argus.port: "8103"`, and `ARGUS_PEER=forge`, which
+  `/health` reports as `peer`.
+  Forge's container is not given the suite settings file, and no compose file here mounts it: the trainer shares
+  the container, and the file holds the suite's tokens. The broker URL and token (and `HF_TOKEN` where needed) go
+  in forge's own environment.
+
+- **`argus-forge serve` registers with the GPU broker at startup** (`gpu.keep_registered`, in the app's lifespan,
+  with the same cached coordinator runs lease from), re-registers every five minutes, and signs off after cancelling
+  in-flight runs at shutdown, so argus-iris knows the tenant before its first run. A down broker never blocks startup;
+  an unusable `ARGUS_GPU_*` environment is logged and still ends the first run in an `error` event. The CLI registers
+  with its run's lease.
+- **One active run at a time on `POST /run`.** While a run is active, which means status `running`, including a run
+  still queued for its argus-iris `train` lease, another `POST /run` is a 409 and creates nothing, so two clients
+  (two studio tabs) can no longer start two runs. The body is the new wire model `RunActiveError`:
+  `{"detail": "a run is already active (run <id>, queued or running); wait for it to finish or cancel it",
+  "code": "run_active", "active_run": {"run_id", "status"}}`. `detail` stays a string; `code` tells it apart from
+  the `Idempotency-Key` 409s (no `code`). The check and the creation are one critical section across all
+  requests, so concurrent requests with different keys or none start exactly one run. A replay of the active
+  run's own key still returns it (202, `Idempotent-Replayed: true`); a refused request records no key. A
+  `dry_run` is exempt. A run in flight at a crash is already restored `failed`, so nothing stale blocks after
+  a restart. `ARGUS_FORGE_MAX_ACTIVE_RUNS` (default 1) raises the limit for a multi-GPU broker. Active is
+  defined once (`models.ACTIVE_RUN_STATUSES` / `run_is_active`). `schema/forge-wire.schema.json` gains
+  `ActiveRun` and `RunActiveError`; `schema/forge-parity.json` is unchanged.
+
+- **`Idempotency-Key` on `POST /run`.** A retried `POST /run` can no longer start a second training run (a duplicate
+  holds the GPU for hours). With the optional header (1-200 printable ASCII characters; anything else is a 422 that
+  does not echo it), the same key and the same request body (fingerprinted as the validated `RunRequest`, so JSON
+  spelling doesn't matter) return the run the first request started, in whatever state it is now, with
+  `Idempotent-Replayed: true`; the same key with a different body is a 409, and concurrent requests with one new
+  key start exactly one run. Keys are global to the server, kept beside the run records in
+  `<state_dir>/idempotency/` (only the key's sha256 is written; in memory without a state dir), and pruned lazily
+  after `ARGUS_FORGE_IDEMPOTENCY_RETENTION_S` (default 86400), never while their run is active. Without the header
+  `POST /run` is unchanged. The wire schema and `schema/forge-parity.json` are unchanged.
+
+- **Curator speech exports (#58).** `argus_forge.speech.read_speech_export(export_dir, held_out_dir=None)` reads
+  curator's `speech_manifest.jsonl` (`SpeechManifestRow`, `speech_manifest_version` 1.x; another major, or a file
+  mixing majors, is refused naming the line) into a `SpeechDataset`: train clips (`split` `train` or null) paired
+  with their `<stem>.txt` transcripts from `exported_path` / `transcript_path`, held-out reference clips, speaker,
+  accent, language and gender per clip, and corpus / licence / provenance per source. A held-out speaker (by
+  `speaker_id`, `speaker_label` or `speaker_cluster`) found in training is refused. `SpeechEmitter` is the
+  interface the XTTS-v2 emitter (#56) implements; none ships yet. `argus-forge inspect` summarises a speech export
+  (`--held-out` for the other part). The image path refuses a speech export, and an image `manifest.jsonl` row with
+  a speech profile, instead of reading either as an empty or image set.
+
+- **Pose-dominance warning (curator manifest 2.7).** `ManifestRow` reads curator's optional `pose_labels`
+  (`{stance, arms, facing}`, values kept as plain strings so `unknown` and new values parse) and `pose_cluster`
+  (argus-puppet's scan-level body-pose cluster); both are null on older rows. When at least 10 rows of the
+  images on disk have a cluster and one cluster holds 75% or more of them (puppet's and proof's collapse cut-off,
+  uncalibrated on real sets), `ForgeResult.warnings` (and the CLI) gets one line: "N of M posed training images
+  share one body pose (standing, arms down, facing front); outputs are likely to collapse onto it — rebalance
+  the selection in curator", plus how many images had no measured pose when that is a quarter or more.
+  Warning only: repeats, heuristics, emitters and `schema/forge-parity.json` are unchanged. Forge counts
+  curator's values and never computes pose metrics or calls puppet (new must-never row and
+  `test_rules::test_forge_does_not_compute_pose_metrics_or_call_puppet`). New wire model `PoseLabels`.
+- **A run reports its LoRA (#52).** When a run's trainer exits 0, forge finds the LoRA where the forged config
+  says it goes (kohya's `output_dir` + `output_name`, diffusers' `--output_dir`), hashes it, and puts it on
+  `RunState.lora` (`path`, `export_path`, `sha256`, `size_bytes`) before the run turns `succeeded`.
+  `GET /run/{id}/lora` returns it alone: 409 while the run hasn't succeeded, 404 when it left no file. New wire
+  model `RunArtifact`.
+- **Run records survive a restart (#52).** With `--state-dir` / `ARGUS_FORGE_STATE_DIR`, each run's `RunState`
+  is saved as `<dir>/runs/<run_id>.json` when it starts and ends, and reloaded at startup (the newest 64
+  finished runs). A restored run's stream replays `start` and its terminal event; one still `running` when
+  forge went away comes back `failed`. The image sets `/var/lib/argus-forge` and the compose file mounts the
+  `forge-state` volume there. Unset, runs are in memory only, as before.
+
+### Fixed
+
+- `optimizer_steps` is the exact whole-number ceiling of `total_steps / batch_size`. It was computed in floating
+  point, which rounds once the total passes 2**53, so an extreme override could report one step too few. Every
+  realistic run is unchanged (and so is `schema/forge-parity.json`).
+- **An unparseable `ARGUS_FORGE_READONLY` line in the suite file keeps demo-safe mode on.** cortex skips a line
+  with no closing quote (`ARGUS_FORGE_READONLY="1`) and it read as unset, which allowed runs: the fail-open the
+  0.1.0 rule exists to prevent. The environment still wins when it sets the flag.
+- `RunStore` refuses a run id that isn't one of its own (32 hex digits) on save and delete, as `load` already
+  did, so no record path can leave `<state_dir>/runs/`. Each save writes its own temp file under a lock, so two
+  saves of one run can't truncate each other's temp file.
+- A diffusers run whose hand-edited `train.sh` passes a relative `--output_dir` now reports its LoRA, read from the
+  run's own directory. It is still refused when the script changes directory or the value needs shell expansion.
+- `--output_dir PATH` (space-separated) in a diffusers `train.sh` is read like `--output_dir=PATH`.
+- An absolute `--output_dir` in a diffusers `train.sh` has its `..` collapsed like a relative one, so a path that
+  leaves the export through it no longer gets an `export_path` as if it were inside. An absolute-looking value that
+  needs shell expansion (`/runs/$RUN_ID`) is refused, like a relative one, instead of being opened literally.
+- A run record is fsynced before it is renamed into place, and its directory after, so a crash can no longer leave
+  an empty record where the old one was.
+- A run record that cannot be saved no longer leaves `/run/{id}/stream` viewers hanging, and one holding a path that
+  is not valid UTF-8 is logged instead of raising.
+- On Python 3.13, an `export_dir` through a symlink loop is a 400 `malformed path` again: `Path.resolve()` stopped
+  raising there, so the loop slipped past that check (#79). Paths are now resolved with argus-cortex's `safe_join`,
+  which also refuses a NUL or a backslash in `export_dir`.
+- A manifest caption source reached through a symlink loop (`loop/../link`) is refused by the export-root fence, now
+  argus-cortex's `is_within`. Before Python 3.13 the fence saw `link` unfollowed and passed it; the copy then failed
+  on the loop, so nothing was read. CI now tests Python 3.13 too.
+
+### Security
+
+- The train image verifies the kohya sd-scripts tarball against a pinned sha256 (`ADD --checksum`); the commit
+  in the URL names the code but doesn't authenticate the bytes served for it.
+- `release.yml` pins every third-party action to a commit SHA (the versions it already resolved to).
+
 ## [0.3.0] - 2026-11-19
 
 ### Added
@@ -141,6 +336,11 @@ category, and every tag now gets a GitHub Release.
 
 Tagged without a changelog heading at the time; these notes were under
 `[Unreleased]` until the 0.2.0 notes were written.
+
+**Not a compatible patch release.** 0.1.1 removes a public import path (below), which Semantic Versioning
+reserves for a minor bump while the major is 0. A dependent pinned to `~=0.1.0` or `>=0.1,<0.2` picks it up
+and breaks at import: check for `argus_forge.jobs` before taking it. Later releases bump the minor for any
+breaking change.
 
 ### Removed
 
@@ -380,7 +580,8 @@ First tagged release — the version that publishes `ghcr.io/smk762/argus-forge`
   literal string `latest` for a non-semver `v*` tag; and `latest` is no longer
   repointed by a prerelease tag.
 
-[Unreleased]: https://github.com/smk762/argus-forge/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/smk762/argus-forge/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/smk762/argus-forge/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/smk762/argus-forge/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/smk762/argus-forge/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/smk762/argus-forge/compare/v0.1.0...v0.1.1

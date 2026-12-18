@@ -1,5 +1,30 @@
 {
   "$defs": {
+    "ActiveRun": {
+      "description": "The run that blocks a new one (``RunActiveError.active_run``).",
+      "properties": {
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "succeeded",
+            "failed",
+            "cancelled"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "status"
+      ],
+      "title": "ActiveRun",
+      "type": "object"
+    },
     "DatasetInfo": {
       "description": "What forge found in an export directory.",
       "properties": {
@@ -320,6 +345,29 @@
           "title": "Manifest Version",
           "type": "string"
         },
+        "pose_cluster": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pose Cluster"
+        },
+        "pose_labels": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PoseLabels"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "primary_face_cluster": {
           "anyOf": [
             {
@@ -517,6 +565,109 @@
       "title": "ParamOverrides",
       "type": "object"
     },
+    "PoseLabels": {
+      "description": "The primary person's coarse body-pose labels on a curator 2.7+ row (argus-puppet's rules).\n\nPlain strings, not literals: ``unknown`` is a real reading (the joints a rule\nneeds were not confident), and a value a newer puppet adds must not make a\nmanifest unreadable. Forge only counts these; it never re-derives them.",
+      "properties": {
+        "arms": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Arms"
+        },
+        "facing": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Facing"
+        },
+        "stance": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stance"
+        }
+      },
+      "title": "PoseLabels",
+      "type": "object"
+    },
+    "RunActiveError": {
+      "description": "POST /run's 409 body when a run is already active (queued for its GPU lease, or running).\n\n``detail`` is the human-readable message, a string like every other forge\nerror; ``code`` is always ``run_active``. The Idempotency-Key 409s are plain\n``{\"detail\": ...}`` with no ``code``.",
+      "properties": {
+        "active_run": {
+          "$ref": "#/$defs/ActiveRun"
+        },
+        "code": {
+          "const": "run_active",
+          "default": "run_active",
+          "title": "Code",
+          "type": "string"
+        },
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        }
+      },
+      "required": [
+        "detail",
+        "active_run"
+      ],
+      "title": "RunActiveError",
+      "type": "object"
+    },
+    "RunArtifact": {
+      "description": "The LoRA a succeeded run left behind (``RunState.lora``, GET /run/{id}/lora).\n\nLocated from the forged config the run executed (kohya's ``output_dir`` +\n``output_name``, diffusers' ``--output_dir``), so a caller never has to know\na trainer's output layout, and hashed by forge once the trainer has exited.",
+      "properties": {
+        "export_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Export Path"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        },
+        "size_bytes": {
+          "title": "Size Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "sha256",
+        "size_bytes"
+      ],
+      "title": "RunArtifact",
+      "type": "object"
+    },
     "RunEvent": {
       "description": "One NDJSON line streamed from a run.\n\n``run_id`` (the training_run_id) is stable for the whole run and is the join\nkey for downstream eval (argus-proof). ``type`` selects which fields are set:\n``start`` carries ``command`` + ``cwd``; ``log`` a line of trainer output in\n``message``; ``exit`` the ``returncode``; ``error`` a failure ``message``.\n``cancelled`` is the terminal event for a run stopped by request \u2014 distinct\nfrom ``error`` so a consumer never mistakes a user cancel for a failure.",
       "properties": {
@@ -668,6 +819,17 @@
           "title": "Export Dir",
           "type": "string"
         },
+        "lora": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunArtifact"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "message": {
           "anyOf": [
             {
@@ -756,7 +918,7 @@
       "type": "object"
     },
     "TargetProfile": {
-      "description": "What a dataset was curated for \u2014 shared verbatim across the suite.\n\nInherited unchanged from stage to stage (curator \u2192 lens \u2192 forge \u2192 proof) so\na decision made once at curation time is honoured everywhere downstream; no\nstage remaps the taxonomy.",
+      "description": "What a dataset was curated for \u2014 shared verbatim across the suite.\n\nInherited unchanged from stage to stage (curator \u2192 lens \u2192 forge \u2192 proof) so\na decision made once at curation time is honoured everywhere downstream; no\nstage remaps the taxonomy.\n\n``modality`` defaults to ``image``, so a profile without it reads exactly as\nbefore. A ``speech`` profile pairs with a :data:`SpeechCategory` (default\n``voice``) and an image profile with a :data:`TargetCategory`; a mismatch is\nrefused. For speech, ``target_backend`` names a TTS model family\n(``qwen3-tts``, ``xtts-v2``) and defaults to ``None`` rather than ``sdxl``,\nand ``target_style`` is ignored. Per-clip language and accent labels belong\nin the stage's manifest rows, not here.",
       "properties": {
         "checkpoint": {
           "anyOf": [
@@ -769,6 +931,15 @@
           ],
           "default": null,
           "title": "Checkpoint"
+        },
+        "modality": {
+          "default": "image",
+          "enum": [
+            "image",
+            "speech"
+          ],
+          "title": "Modality",
+          "type": "string"
         },
         "target_backend": {
           "anyOf": [
@@ -783,16 +954,29 @@
           "title": "Target Backend"
         },
         "target_category": {
-          "default": "identity",
-          "enum": [
-            "identity",
-            "wardrobe",
-            "pose_composition",
-            "setting",
-            "concept"
+          "anyOf": [
+            {
+              "enum": [
+                "identity",
+                "wardrobe",
+                "pose_composition",
+                "setting",
+                "concept"
+              ],
+              "type": "string"
+            },
+            {
+              "enum": [
+                "voice",
+                "accent",
+                "language",
+                "speaking_style"
+              ],
+              "type": "string"
+            }
           ],
-          "title": "Target Category",
-          "type": "string"
+          "default": "identity",
+          "title": "Target Category"
         },
         "target_style": {
           "default": "photo",

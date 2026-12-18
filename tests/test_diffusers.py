@@ -1,0 +1,54 @@
+"""diffusers.lora_file: where a forged (or hand-edited) train.sh writes its LoRA."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from argus_forge.emitters import diffusers
+
+
+def _script(tmp_path: Path, body: str) -> Path:
+    (tmp_path / "train.sh").write_text(body, encoding="utf-8")
+    return tmp_path
+
+
+def test_output_dir_on_a_continued_line_is_found(tmp_path: Path) -> None:
+    """A hand-edited script that adds a flag after --output_dir leaves that flag on a ` \\` line."""
+    out = _script(
+        tmp_path,
+        'accelerate launch "$SCRIPT" \\\n  --output_dir=/runs/new \\\n  --seed=7\n',
+    )
+    assert diffusers.lora_file(out) == Path("/runs/new") / diffusers.LORA_FILENAME
+
+
+def test_last_output_dir_wins_across_continued_lines(tmp_path: Path) -> None:
+    out = _script(
+        tmp_path,
+        "accelerate launch train.py \\\n  --output_dir=/runs/old \\\n  --output_dir=/runs/new \\\n  --seed=7\n",
+    )
+    assert diffusers.lora_file(out) == Path("/runs/new") / diffusers.LORA_FILENAME
+
+
+def test_an_absolute_output_dir_has_its_dotdots_collapsed(tmp_path: Path) -> None:
+    """A path that leaves the export must not start lexically with it (callers check containment by prefix)."""
+    export = tmp_path / "export"
+    out = _script(tmp_path, f"accelerate launch train.py --output_dir={export}/run1/../../../home/u/.ssh\n")
+    found = diffusers.lora_file(out)
+    assert found == tmp_path.parent / "home" / "u" / ".ssh" / diffusers.LORA_FILENAME
+    assert ".." not in found.parts
+    assert not found.is_relative_to(export)
+
+
+def test_an_absolute_output_dir_needing_the_shell_is_returned_relative(tmp_path: Path) -> None:
+    """``/data/runs/$RUN_ID`` is not a path forge can find: it comes back relative, for the caller to refuse."""
+    out = _script(tmp_path, 'accelerate launch train.py --output_dir="/data/runs/$RUN_ID"\n')
+    found = diffusers.lora_file(out)
+    assert not found.is_absolute()
+    assert found == Path("data/runs/$RUN_ID") / diffusers.LORA_FILENAME
+
+
+def test_a_cd_leaves_an_absolute_output_dir_where_it_is_but_refuses_a_relative_one(tmp_path: Path) -> None:
+    out = _script(tmp_path, "cd /elsewhere\naccelerate launch train.py --output_dir=/runs/new\n")
+    assert diffusers.lora_file(out) == Path("/runs/new") / diffusers.LORA_FILENAME
+    out = _script(tmp_path, "cd /elsewhere\naccelerate launch train.py --output_dir=runs/new\n")
+    assert not diffusers.lora_file(out).is_absolute()

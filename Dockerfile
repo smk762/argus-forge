@@ -56,7 +56,7 @@ RUN apt-get update \
 # single-stage image) is a build tool and never runs here.
 COPY --from=builder /usr/local/lib/python3.11/site-packages /usr/local/lib/python3.11/site-packages
 COPY --from=builder /usr/local/bin/argus-forge /usr/local/bin/argus-forge
-# The argus-iris tenant manifest; compose's ARGUS_GPU_TENANT_MANIFEST points here (#41).
+# The argus-iris tenant manifest, where argus-cortex looks for it (#41).
 COPY gpu-tenant.yaml /app/gpu-tenant.yaml
 
 # Both docker-compose.yaml and the README's `docker run -v ...:/data/out` use
@@ -64,6 +64,11 @@ COPY gpu-tenant.yaml /app/gpu-tenant.yaml
 # "ok", and then refuses every functional request for want of a root — a
 # healthy-looking service the frontend cannot use.
 ENV ARGUS_FORGE_EXPORT_ROOT=/data/out
+
+# Run records (one JSON per run, its LoRA's path and sha256 included), so a
+# restart doesn't forget finished runs. Survives a container restart; mount a
+# volume here (docker-compose.yaml does) to survive a recreate too.
+ENV ARGUS_FORGE_STATE_DIR=/var/lib/argus-forge
 
 # Demo-safe by default: /config renders but never writes, and every /run route is
 # refused with 403. The default (`runtime`) image ships no trainer — no torch, no
@@ -78,9 +83,23 @@ ENV ARGUS_FORGE_EXPORT_ROOT=/data/out
 # a deliberate step on a trusted host. See README "Demo-safe mode".
 ENV ARGUS_FORGE_READONLY=1
 
+# Run unprivileged: uid/gid 1000, the usual first host user (argus-lens and
+# argus-curator use the same), so a bind-mounted export dir stays writable
+# without a chown. The state dir and export root are created and owned here so a
+# fresh named volume (which copies this ownership) or a bare `docker run` can
+# write run records; a bind mount keeps its host ownership. Caches (the Hugging
+# Face base checkpoint, triton's JIT stubs) live under HOME: mount them at
+# /home/forge/.cache/*, not /root.
+RUN groupadd --gid 1000 forge \
+    && useradd --uid 1000 --gid 1000 --create-home --home-dir /home/forge --shell /usr/sbin/nologin forge \
+    && mkdir -p /home/forge/.cache /var/lib/argus-forge /data/out \
+    && chown -R forge:forge /home/forge /var/lib/argus-forge /data/out
+ENV HOME=/home/forge
+USER forge
+
 EXPOSE 8103
 
-CMD ["argus-forge", "serve", "--port", "8103", "--cors"]
+CMD ["argus-forge", "serve", "--host", "0.0.0.0", "--port", "8103", "--cors"]
 
 # ── train variant ────────────────────────────────────────────────────────────
 # The runtime stack `POST /run` needs to actually execute a forged kohya
@@ -93,6 +112,9 @@ CMD ["argus-forge", "serve", "--port", "8103", "--cors"]
 # pip packages, so python:3.11-slim serves both variants and only the host
 # driver (nvidia-container-toolkit, `--gpus all`) is needed at run time.
 FROM runtime-base AS train
+
+# Root only to install the trainer stack; the stage ends back on `forge`.
+USER root
 
 # opencv-python (an sd-scripts dependency) links libGL/glib at import time.
 # gcc + libc6-dev are not build tools here but a RUNTIME dependency: on a GPU
@@ -123,12 +145,17 @@ RUN --mount=from=ghcr.io/astral-sh/uv:0.13.5,source=/uv,target=/bin/uv \
       --index-url https://download.pytorch.org/whl/cu124
 
 # kohya-ss/sd-scripts v0.11.1, pinned by commit so the tag can't move under us.
+# The commit names the code but doesn't authenticate the bytes GitHub serves for
+# the archive URL, so the tarball's sha256 is pinned too and ADD refuses a
+# mismatch. Bump both together: sha256sum of the new archive URL.
 ARG SD_SCRIPTS_SHA=6721028c79ee85a78b3a06dfd8954dae310a1cce
+ARG SD_SCRIPTS_SHA256=af2eb9c04975219851d2d2104598f81547d9e1832ba208ef1d2ec82313f8125b
 
-# Tarball by commit SHA instead of a git clone: pinned by construction, and the
-# image never needs git. The forged train.sh cds into $SD_SCRIPTS_DIR to run
-# sdxl_train_network.py, so the checkout itself stays in the image.
-ADD https://github.com/kohya-ss/sd-scripts/archive/${SD_SCRIPTS_SHA}.tar.gz /tmp/sd-scripts.tar.gz
+# Tarball by commit SHA instead of a git clone: the image never needs git. The
+# forged train.sh cds into $SD_SCRIPTS_DIR to run sdxl_train_network.py, so the
+# checkout itself stays in the image.
+ADD --checksum=sha256:${SD_SCRIPTS_SHA256} \
+    https://github.com/kohya-ss/sd-scripts/archive/${SD_SCRIPTS_SHA}.tar.gz /tmp/sd-scripts.tar.gz
 RUN mkdir -p /opt/sd-scripts \
     && tar -xzf /tmp/sd-scripts.tar.gz -C /opt/sd-scripts --strip-components=1 \
     && rm /tmp/sd-scripts.tar.gz
@@ -150,6 +177,8 @@ RUN --mount=from=ghcr.io/astral-sh/uv:0.13.5,source=/uv,target=/bin/uv \
 # runner.py spawns train.sh with {**os.environ, **req.env}, so this default
 # reaches the script and a caller no longer has to pass SD_SCRIPTS_DIR per run.
 ENV SD_SCRIPTS_DIR=/opt/sd-scripts
+
+USER forge
 
 # ── default ──────────────────────────────────────────────────────────────────
 # The thin config-renderer, deliberately LAST: a bare `docker build .` (and the

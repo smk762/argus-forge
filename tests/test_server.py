@@ -38,7 +38,7 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
     # Rooted at tmp_path, where export_factory and forge_stub both build, so the
     # containment fence is on for every test rather than something only the
     # containment tests see.
-    with TestClient(create_app(cors=True, export_root=str(tmp_path))) as c:
+    with TestClient(create_app(host="127.0.0.1", cors=True, export_root=str(tmp_path))) as c:
         yield c
 
 
@@ -263,7 +263,7 @@ def test_unknown_run_is_404(client: TestClient) -> None:
 
 @pytest.fixture
 def readonly_client(tmp_path: Path) -> Iterator[TestClient]:
-    with TestClient(create_app(cors=True, export_root=str(tmp_path), allow_run=False)) as c:
+    with TestClient(create_app(host="127.0.0.1", cors=True, export_root=str(tmp_path), allow_run=False)) as c:
         yield c
 
 
@@ -323,11 +323,13 @@ def test_readonly_still_renders_configs(readonly_client: TestClient, export_fact
     assert resp.json()["files"]
 
 
-def test_readonly_config_is_forced_to_dry_run(readonly_client: TestClient, export_factory: ExportFactory) -> None:
+def test_readonly_config_write_is_refused(readonly_client: TestClient, export_factory: ExportFactory) -> None:
     """A demo host is unauthenticated by assumption, so /config never writes.
 
     Without this, an anonymous curl overwrites the curator's metadata.jsonl and
-    plants an executable train.sh on the shared volume.
+    plants an executable train.sh on the shared volume. And a write is refused
+    (403), not quietly rendered as a dry run: a 200 read as "written" to a
+    caller that went on to train (#52).
     """
     export = export_factory(n=10, source_captions=3)  # collectable sidecars: also a write
     (export / "metadata.jsonl").write_text('{"curator": "original"}\n', encoding="utf-8")
@@ -338,11 +340,11 @@ def test_readonly_config_is_forced_to_dry_run(readonly_client: TestClient, expor
     before = snapshot()
     # diffusers is the trainer that writes metadata.jsonl at the dataset root.
     for trainer in ("kohya", "diffusers"):
-        resp = readonly_client.post("/config", json={"export_dir": str(export), "trainer": trainer})
-        assert resp.status_code == 200
-        assert resp.json()["files"]  # still rendered...
-        assert all(f["path"] is None for f in resp.json()["files"])
-    assert snapshot() == before  # ...but nothing on disk changed: no metadata.jsonl overwrite, no sidecars
+        for body in ({}, {"dry_run": False}):  # omitted means a write too
+            resp = readonly_client.post("/config", json={"export_dir": str(export), "trainer": trainer, **body})
+            assert resp.status_code == 403
+            assert "dry_run" in resp.json()["detail"]
+    assert snapshot() == before  # nothing on disk changed: no metadata.jsonl overwrite, no sidecars
     assert not (export / "forge").exists()
     assert not list(export.rglob("train.sh"))
 
@@ -352,7 +354,7 @@ def test_readonly_mode_comes_from_the_env(tmp_path: Path) -> None:
     (uvicorn --factory, an embedding) gets the same fence as `serve`."""
     os.environ[READONLY_ENV] = "1"
     try:
-        with TestClient(create_app(export_root=str(tmp_path))) as c:
+        with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as c:
             assert c.get("/health").json()["training"] == "disabled"
             assert c.post("/run", json={}).status_code == 403
     finally:
@@ -370,7 +372,7 @@ def test_unrecognised_readonly_value_fails_safe_not_fatal(tmp_path: Path) -> Non
     """
     os.environ[READONLY_ENV] = "enabled"
     try:
-        with TestClient(create_app(export_root=str(tmp_path))) as c:
+        with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as c:
             assert c.get("/health").json()["training"] == "disabled"
             assert c.post("/run", json={}).status_code == 403
     finally:
@@ -382,7 +384,7 @@ def test_explicitly_falsy_readonly_allows_runs(tmp_path: Path) -> None:
     for value in ("0", "false", "no", "off"):
         os.environ[READONLY_ENV] = value
         try:
-            with TestClient(create_app(export_root=str(tmp_path))) as c:
+            with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as c:
                 assert c.get("/health").json()["training"] == "enabled", value
         finally:
             del os.environ[READONLY_ENV]
@@ -463,7 +465,7 @@ def test_health_survives_an_unresolvable_root(tmp_path: Path) -> None:
     """A liveness probe must not 500 because the export root is misconfigured."""
     loop = tmp_path / "loop"
     loop.symlink_to(loop)
-    with TestClient(create_app(export_root=str(loop))) as c:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(loop))) as c:
         health = c.get("/health")
         assert health.status_code == 200
         assert health.json()["export_root"] is None
@@ -501,7 +503,7 @@ def test_symlinked_root_keeps_the_requested_spelling(tmp_path: Path, export_fact
     if link.is_symlink():
         link.unlink()
     link.symlink_to(tmp_path)
-    with TestClient(create_app(export_root=str(link))) as c:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(link))) as c:
         body = c.post("/inspect", json={"export_dir": "myset"}).json()
         assert body["export_dir"] == str(link / "myset")
 
@@ -522,6 +524,35 @@ def test_caption_sources_outside_the_root_are_refused(client: TestClient, tmp_pa
         "manifest_version": "2.0",
         "rel_path": "a.png",
         "abs_path": str(secret / "id_rsa.png"),
+        "exported_path": "a.png",
+    }
+    (export / "manifest.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+
+    body = client.post("/config", json={"export_dir": "myset", "trainer": "diffusers"}).json()
+    assert not (export / "a.txt").exists()
+    assert "hunter2" not in json.dumps(body)
+    assert any("outside the export root" in w for w in body["warnings"])
+
+
+def test_caption_source_through_a_symlink_loop_is_refused(client: TestClient, tmp_path: Path) -> None:
+    """Before Python 3.13, ``Path.resolve()`` gives up at a loop and returns
+    ``loop/../link`` with ``link`` unfollowed, so the fence saw a path inside
+    the root. The fence must refuse it, not leave the OS to fail the open."""
+    secret = tmp_path.parent / f"{tmp_path.name}-loop-secret"
+    secret.mkdir(exist_ok=True)
+    (secret / "id_rsa.txt").write_text("BEGIN PRIVATE KEY hunter2", encoding="utf-8")
+    trap = tmp_path / "trap"
+    trap.mkdir()
+    (trap / "loop").symlink_to(trap / "loop")
+    (trap / "link").symlink_to(secret)
+
+    export = tmp_path / "myset"
+    export.mkdir()
+    (export / "a.png").write_bytes(b"x")
+    row = {
+        "manifest_version": "2.0",
+        "rel_path": "a.png",
+        "abs_path": f"{trap}/loop/../link/id_rsa.png",
         "exported_path": "a.png",
     }
     (export / "manifest.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
@@ -560,7 +591,7 @@ def test_caption_source_refusal_does_not_reveal_whether_the_file_exists(client: 
 
 def test_no_export_root_refuses_everything() -> None:
     """Unconfigured means closed, not wide open."""
-    with TestClient(create_app(cors=True)) as c:
+    with TestClient(create_app(host="127.0.0.1", cors=True)) as c:
         for path, body in (
             ("/inspect", {"export_dir": "/tmp"}),
             ("/config", {"export_dir": "/tmp", "trainer": "kohya"}),
@@ -590,7 +621,7 @@ def test_cors_default_is_the_localhost_frontend_not_a_wildcard(client: TestClien
 
 
 def test_named_origin_is_allowed_and_may_write(tmp_path: Path) -> None:
-    with TestClient(create_app(cors_origins=["http://studio.local"], export_root=str(tmp_path))) as c:
+    with TestClient(create_app(host="127.0.0.1", cors_origins=["http://studio.local"], export_root=str(tmp_path))) as c:
         resp = c.post(
             "/inspect",
             json={"export_dir": "nope"},
@@ -603,7 +634,7 @@ def test_named_origin_is_allowed_and_may_write(tmp_path: Path) -> None:
 
 def test_wildcard_is_credential_less(tmp_path: Path) -> None:
     """--cors-any grants anonymous reads from anywhere, never credentialed ones."""
-    with TestClient(create_app(cors_allow_any=True, export_root=str(tmp_path))) as c:
+    with TestClient(create_app(host="127.0.0.1", cors_allow_any=True, export_root=str(tmp_path))) as c:
         resp = c.get("/health", headers={"Origin": "http://evil.example"})
         assert resp.headers["access-control-allow-origin"] == "*"
         assert "access-control-allow-credentials" not in resp.headers
@@ -611,7 +642,7 @@ def test_wildcard_is_credential_less(tmp_path: Path) -> None:
 
 def test_literal_star_in_the_allow_list_takes_the_wildcard_path(tmp_path: Path) -> None:
     """A literal "*" means --cors-any, not credentialed origin reflection."""
-    with TestClient(create_app(cors_origins=["*"], export_root=str(tmp_path))) as c:
+    with TestClient(create_app(host="127.0.0.1", cors_origins=["*"], export_root=str(tmp_path))) as c:
         resp = c.get("/health", headers={"Origin": "http://evil.example"})
         assert resp.headers["access-control-allow-origin"] == "*"
         assert "access-control-allow-credentials" not in resp.headers
@@ -634,7 +665,7 @@ def test_cross_site_write_is_refused(client: TestClient, export_factory: ExportF
 def test_wildcard_still_refuses_cross_site_writes(tmp_path: Path, export_factory: ExportFactory) -> None:
     """A public demo must not double as a way to make this host forge configs."""
     export = export_factory(n=5)
-    with TestClient(create_app(cors_allow_any=True, export_root=str(tmp_path))) as c:
+    with TestClient(create_app(host="127.0.0.1", cors_allow_any=True, export_root=str(tmp_path))) as c:
         resp = c.post(
             "/config",
             json={"export_dir": str(export), "trainer": "kohya"},
@@ -649,7 +680,9 @@ def test_wildcard_keeps_named_origins_writable(tmp_path: Path, export_factory: E
     own frontend, since every useful forge endpoint (/inspect, /config) is a POST."""
     export = export_factory(n=5)
     with TestClient(
-        create_app(cors_allow_any=True, cors_origins=["https://demo.example"], export_root=str(tmp_path))
+        create_app(
+            host="127.0.0.1", cors_allow_any=True, cors_origins=["https://demo.example"], export_root=str(tmp_path)
+        )
     ) as c:
         anyone = c.get("/health", headers={"Origin": "http://evil.example"})
         assert anyone.headers["access-control-allow-origin"] == "*"
@@ -674,7 +707,9 @@ def test_cors_origin_augments_rather_than_replaces_localhost(tmp_path: Path, exp
     origins with --cors-origin." Other, not instead of — the shipped image CMD
     passes --cors, so replacing would kill the studio dev frontend."""
     export = export_factory(n=5)
-    with TestClient(create_app(cors=True, cors_origins=["https://studio.example"], export_root=str(tmp_path))) as c:
+    with TestClient(
+        create_app(host="127.0.0.1", cors=True, cors_origins=["https://studio.example"], export_root=str(tmp_path))
+    ) as c:
         for origin in ("http://localhost:3000", "https://studio.example"):
             assert c.get("/health", headers={"Origin": origin}).headers["access-control-allow-origin"] == origin
             resp = c.post(
@@ -689,7 +724,7 @@ def test_cors_origin_augments_rather_than_replaces_localhost(tmp_path: Path, exp
 def test_allow_list_entries_are_normalized(tmp_path: Path, spelling: str) -> None:
     """A trailing slash or stray whitespace is a common way to write an entry
     that can never match the Origin header a browser actually sends."""
-    with TestClient(create_app(cors_origins=[spelling], export_root=str(tmp_path))) as c:
+    with TestClient(create_app(host="127.0.0.1", cors_origins=[spelling], export_root=str(tmp_path))) as c:
         resp = c.get("/health", headers={"Origin": "https://studio.example"})
         assert resp.headers.get("access-control-allow-origin") == "https://studio.example"
 
@@ -697,7 +732,7 @@ def test_allow_list_entries_are_normalized(tmp_path: Path, spelling: str) -> Non
 def test_env_origins_are_honoured(tmp_path: Path) -> None:
     os.environ[CORS_ORIGINS_ENV] = "https://a.example, https://b.example"
     try:
-        with TestClient(create_app(export_root=str(tmp_path))) as c:
+        with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as c:
             for origin in ("https://a.example", "https://b.example"):
                 assert c.get("/health", headers={"Origin": origin}).headers["access-control-allow-origin"] == origin
     finally:
@@ -751,7 +786,7 @@ def test_health_does_not_advertise_an_unmounted_root(tmp_path: Path) -> None:
     every request 400'd on "not a directory" — a probe and a frontend both read
     the service as usable when nothing was."""
     missing = tmp_path / "not-mounted"
-    with TestClient(create_app(export_root=str(missing))) as c:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(missing))) as c:
         health = c.get("/health")
         assert health.status_code == 200
         assert health.json()["export_root"] is None
@@ -769,29 +804,14 @@ def test_health_reports_the_undereferenced_spelling(tmp_path: Path, export_facto
     if link.is_symlink():
         link.unlink()
     link.symlink_to(tmp_path)
-    with TestClient(create_app(export_root=str(link))) as c:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(link))) as c:
         assert c.get("/health").json()["export_root"] == str(link)
 
 
-def test_readonly_config_warns_that_it_was_forced_to_dry_run(
-    readonly_client: TestClient, export_factory: ExportFactory
-) -> None:
-    """A caller that asked for a real write must learn from the body that it did
-    not happen, not have to infer it from every file's path being null."""
-    export = export_factory(n=5)
-    body = readonly_client.post("/config", json={"export_dir": str(export), "trainer": "kohya"}).json()
-    assert any("demo-safe" in w for w in body["warnings"])
-    assert not (export / "forge").exists()
-
-
-def test_asking_for_a_dry_run_is_not_reported_as_forced(
-    readonly_client: TestClient, export_factory: ExportFactory
-) -> None:
-    """The warning is about a *taken away* write, so it must not fire for a
-    caller who asked for a dry run in the first place."""
-    export = export_factory(n=5)
-    body = readonly_client.post("/config", json={"export_dir": str(export), "trainer": "kohya", "dry_run": True}).json()
-    assert not any("demo-safe" in w for w in body["warnings"])
+def test_readonly_config_write_is_refused_before_the_path_is_checked(readonly_client: TestClient) -> None:
+    """The refusal is the mode's answer, so it doesn't depend on (or probe) the export dir."""
+    resp = readonly_client.post("/config", json={"export_dir": "/nope/outside", "trainer": "kohya"})
+    assert resp.status_code == 403
 
 
 def test_named_origin_does_not_drop_the_localhost_defaults(tmp_path: Path, export_factory: ExportFactory) -> None:
@@ -799,7 +819,9 @@ def test_named_origin_does_not_drop_the_localhost_defaults(tmp_path: Path, expor
     it (README), so naming a production origin must not cost you the studio
     frontend you were already developing against — for reads or for writes."""
     export = export_factory(n=5)
-    with TestClient(create_app(cors_origins=["https://prod.example"], export_root=str(tmp_path))) as c:
+    with TestClient(
+        create_app(host="127.0.0.1", cors_origins=["https://prod.example"], export_root=str(tmp_path))
+    ) as c:
         for origin in ("http://localhost:3000", "https://prod.example"):
             assert c.get("/health", headers={"Origin": origin}).headers["access-control-allow-origin"] == origin
             resp = c.post(
@@ -844,12 +866,12 @@ def test_same_host_write_by_dns_name_needs_a_trusted_host(
     export = export_factory(n=5)
     req = {"json": {"export_dir": str(export), "trainer": "kohya", "dry_run": True}}
     headers = {"Origin": "http://morpheus:8103", "Host": "morpheus:8103"}
-    with TestClient(create_app(export_root=str(tmp_path))) as c:
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as c:
         assert c.post("/config", headers=headers, **req).status_code == 403
     if via == "env":
         monkeypatch.setenv("FORGE_TRUSTED_HOSTS", " morpheus ,")
-        app = create_app(export_root=str(tmp_path))
+        app = create_app(host="127.0.0.1", export_root=str(tmp_path))
     else:
-        app = create_app(export_root=str(tmp_path), trusted_hosts=["morpheus"])
+        app = create_app(host="127.0.0.1", export_root=str(tmp_path), trusted_hosts=["morpheus"])
     with TestClient(app) as c:
         assert c.post("/config", headers=headers, **req).status_code == 200

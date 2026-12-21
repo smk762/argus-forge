@@ -21,7 +21,9 @@ async def test_run_streams_start_logs_exit(tmp_path: Path) -> None:
     events = await _collect(RunRequest(export_dir=str(export), trainer="kohya"), run_id="rid123")
 
     assert events[0].type == "start"
-    assert events[0].command == ["bash", str(export / "forge/kohya/train.sh")]
+    assert events[0].command[0] == "bash"
+    assert events[0].command[1].endswith("/train.sh")
+    assert events[0].command[1] != str(export / "forge/kohya/train.sh")  # the run's snapshot, not the export
     assert events[0].cwd == str(export / "forge/kohya")
     assert [e.message for e in events if e.type == "log"] == ["hello", "world"]
     assert events[-1].type == "exit" and events[-1].returncode == 0

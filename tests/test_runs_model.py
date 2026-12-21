@@ -97,13 +97,17 @@ class RunsModel(RuleBasedStateMachine):
         self.loop = asyncio.new_event_loop()
         self.tmp = Path(tempfile.mkdtemp(prefix="runs-model-", dir=self.base))
         self.export = self.tmp / "exp"
-        self.export.mkdir()
+        kohya = self.export / "forge" / "kohya"
+        kohya.mkdir(parents=True)
+        (kohya / "train.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        (kohya / "config.toml").write_text('output_dir = "output"\noutput_name = "stub"\n', encoding="utf-8")
+        (kohya / "dataset.toml").write_text("# stub dataset\n", encoding="utf-8")
         self.patch = pytest.MonkeyPatch()
         self.patch.setattr(jobs, "astream_run", self._stream)
         # The LoRA is hashed between a run's `exit` event and its final status; a rule can hold it there.
         self.lora_ready = threading.Event()
         self.lora_ready.set()
-        self.patch.setattr(jobs, "lora_artifact", lambda _req: LORA if self.lora_ready.wait(5) else None)
+        self.patch.setattr(jobs, "lora_artifact", lambda _req, **_kw: LORA if self.lora_ready.wait(5) else None)
         self.patch.setattr(jobs, "MAX_BUFFERED_EVENTS", WINDOW)
         self.patch.setattr(jobs, "MAX_FINISHED_JOBS", KEPT)
         self.feeds: dict[str, asyncio.Queue[tuple[str, Any]]] = {}

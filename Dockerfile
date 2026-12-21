@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM python:3.11-slim AS builder
+FROM python:3.13-slim AS builder
 
 # Pinned — a moving :latest would resolve independently at each of the three
 # sites that name this image (here and the train stage's two RUN mounts), so
@@ -37,7 +37,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     SETUPTOOLS_SCM_PRETEND_VERSION="${VERSION}" \
     uv pip install --system "certifi>=2026.10.19" ".[server,cli,gpu]"
 
-FROM python:3.11-slim AS runtime-base
+FROM python:3.13-slim AS runtime-base
 
 # Runtime TLS (urllib / truststore) uses this bundle, not uv's. Debian's package
 # may still ship emSign ECC Root CA - G3; distrust it and the Comodo AAA
@@ -54,7 +54,7 @@ RUN apt-get update \
 
 # Only the installed package and its console script — uv (~64 MB of the old
 # single-stage image) is a build tool and never runs here.
-COPY --from=builder /usr/local/lib/python3.11/site-packages /usr/local/lib/python3.11/site-packages
+COPY --from=builder /usr/local/lib/python3.13/site-packages /usr/local/lib/python3.13/site-packages
 COPY --from=builder /usr/local/bin/argus-forge /usr/local/bin/argus-forge
 # The argus-iris tenant manifest, where argus-cortex looks for it (#41).
 COPY gpu-tenant.yaml /app/gpu-tenant.yaml
@@ -109,7 +109,7 @@ CMD ["argus-forge", "serve", "--host", "0.0.0.0", "--port", "8103", "--cors"]
 # config-renderer and nobody pulls the trainer stack by accident (issue #24).
 # Build: docker build --target train .
 # No CUDA base image: torch's cu124 wheels bundle the CUDA runtime as nvidia-*
-# pip packages, so python:3.11-slim serves both variants and only the host
+# pip packages, so python:3.13-slim serves both variants and only the host
 # driver (nvidia-container-toolkit, `--gpus all`) is needed at run time.
 FROM runtime-base AS train
 

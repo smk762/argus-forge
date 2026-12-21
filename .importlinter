@@ -22,6 +22,7 @@ name = argus_forge: only cli, server and __main__ import cli or server
 type = forbidden
 source_modules =
     argus_forge.core
+    argus_forge.declared
     argus_forge.emitters
     argus_forge.gpu
     argus_forge.heuristics

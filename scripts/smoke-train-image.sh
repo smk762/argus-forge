@@ -23,10 +23,11 @@ IMAGE="${1:?usage: smoke-train-image.sh <image-ref>}"
 # tmpfs at the export root: /health only advertises a root whose directory
 # exists at startup, so this also gates that the baked ARGUS_FORGE_EXPORT_ROOT
 # survived the stage split (and gives the forged smoke config somewhere to land).
+# uid/gid: a tmpfs mounts as root, which the image's unprivileged user can't write.
 # No --rm: a container that crashes at startup must survive long enough for the
 # trap to dump its logs — otherwise a boot failure surfaces in CI as a bare "No
 # such container" and diagnosing it means rebuilding the multi-GB image locally.
-cid="$(docker run -d --tmpfs /data/out "$IMAGE")"
+cid="$(docker run -d --tmpfs /data/out:uid=1000,gid=1000 "$IMAGE")"
 trap 'rc=$?;
   if [ "$rc" -ne 0 ]; then
     echo "==> smoke failed (exit $rc); container logs:" >&2

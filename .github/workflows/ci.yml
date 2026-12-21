@@ -12,14 +12,14 @@ concurrency:
 
 jobs:
   ci:
-    uses: smk762/argus-ci/.github/workflows/python-ci.yml@7e75c0a334a5f1d3daafe35771ddaf3b6887d960 # v1.3.0
+    uses: smk762/argus-ci/.github/workflows/python-ci.yml@02cc7ae59c58c1136a4e460f4baca9957fd49ff2 # v1.4.0
     with:
-      python-versions: '["3.11", "3.12", "3.13"]'
+      python-versions: '["3.12", "3.13"]'
       ruff-version: "0.15.16"
       test-extras: "dev,server,cli"
-      post-test: "uv run --no-sync argus-forge schema --check"
+      post-test: "uv run --no-sync argus-forge schema --check && uv run --no-sync python -m argus_cortex.settings --env-example argus_forge.declared:SETTINGS --check"
 
   suite-rules:
     # argus-ci suite rules: lint rules that each eliminate a finding class. New violations fail;
     # existing ones are in .suite-rules-baseline.json, which may only shrink.
-    uses: smk762/argus-ci/.github/workflows/suite-rules.yml@7e75c0a334a5f1d3daafe35771ddaf3b6887d960 # v1.3.0
+    uses: smk762/argus-ci/.github/workflows/suite-rules.yml@02cc7ae59c58c1136a4e460f4baca9957fd49ff2 # v1.4.0

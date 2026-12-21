@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-21
+
+### Added
+
+- **A run reports the sha256 of the config it executed** ([#95](https://github.com/smk762/argus-forge/issues/95)).
+  At launch forge copies the trainer's config files into the run's own directory, points the launcher at those
+  copies, and puts their hashes on `RunState.config_sha256` (export-relative names, e.g.
+  `forge/kohya/config.toml`). `GET /run/{id}` and `GET /runs` carry the field from the `POST /run` answer on.
+  A writing `POST /config` for an export that already has a run in progress is refused with 409.
+
+### Changed
+
+- **Python 3.11 is dropped**: 3.12 is the minimum (argus-cortex 0.23 needs it) and both images run on
+  `python:3.13-slim` ([#107](https://github.com/smk762/argus-forge/issues/107)).
+- **Settings are declared and named `ARGUS_FORGE_*`** ([argus-cortex#409](https://github.com/smk762/argus-cortex/issues/409)).
+  Every forge variable is declared in `argus_forge.declared` and read through `Setting.get()`, so the suite file
+  works for all of them (the path map, CORS origins, trusted hosts, state dir, run limits and the VRAM footprint
+  read only the environment before). `.env.example` is generated from the declarations, and CI checks it.
+  Renamed: `FORGE_PATH_MAP`, `FORGE_CORS_ORIGINS`, `FORGE_TRUSTED_HOSTS`, `FORGE_GPU_VRAM_MB` and
+  `FORGE_EXPORT_PATH` are now `ARGUS_FORGE_PATH_MAP`, `ARGUS_FORGE_CORS_ORIGINS`, `ARGUS_FORGE_TRUSTED_HOSTS`,
+  `ARGUS_FORGE_GPU_VRAM_MB` and `ARGUS_FORGE_EXPORT_ROOT`. **The old names still work** and log a deprecation once;
+  compose falls back to them on the host too. The compose-only `FORGE_PORT`, `FORGE_BIND`, `FORGE_OUTPUT_PATH`,
+  `FORGE_VERSION` and `FORGE_BUILD_TARGET` keep their names.
+- argus-cortex 0.23 (`>=0.23.0,<0.24`) and argus-ci v1.4.0. The run store's directory fsync is cortex's `fs.fsync_dir`.
+
+### Fixed
+
+- **The `-train` image publishes again.** Its smoke test mounted the export root as root, which the image's
+  unprivileged user can't write, so 0.4.0 has no `-train` tag.
+
 ## [0.4.0] - 2026-12-18
 
 ### Changed
@@ -580,7 +610,8 @@ First tagged release — the version that publishes `ghcr.io/smk762/argus-forge`
   literal string `latest` for a non-semver `v*` tag; and `latest` is no longer
   repointed by a prerelease tag.
 
-[Unreleased]: https://github.com/smk762/argus-forge/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/smk762/argus-forge/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/smk762/argus-forge/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/smk762/argus-forge/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/smk762/argus-forge/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/smk762/argus-forge/compare/v0.1.1...v0.2.0

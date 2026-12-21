@@ -45,6 +45,7 @@ import structlog
 from argus_cortex import utc_now
 from pydantic import BaseModel, ValidationError
 
+from argus_forge.declared import IDEMPOTENCY_RETENTION_S
 from argus_forge.models import IDEMPOTENCY_RETENTION_ENV, RunRequest
 
 logger = structlog.get_logger()
@@ -86,7 +87,7 @@ def env_retention_s() -> float:
     Unset, unparseable or negative falls back to the default (with a warning for
     the latter two): never fatal, like the other deployment knobs.
     """
-    raw = os.environ.get(IDEMPOTENCY_RETENTION_ENV, "").strip()
+    raw = IDEMPOTENCY_RETENTION_S.get() or ""
     if not raw:
         return DEFAULT_RETENTION_S
     try:

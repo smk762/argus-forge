@@ -26,13 +26,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
-import os
 from collections.abc import AsyncIterator
 
 import structlog
-from argus_cortex import settings
 from argus_cortex.gpu import GpuCoordinator, GpuLease, aregistered, coordinator_from_env, free_vram_mb
 from argus_cortex.gpu_wire import GpuConstraints
+
+from argus_forge.declared import GPU_DEVICE, GPU_VRAM_MB
 
 logger = structlog.get_logger()
 
@@ -45,8 +45,8 @@ LEASE_NODE = "morpheus"
 # beside it, small enough that iris (and the local `lease` fallback, which waits
 # for this much free) can actually admit it.
 DEFAULT_TRAIN_VRAM_MB = 22000
-VRAM_ENV = "FORGE_GPU_VRAM_MB"
-DEVICE_ENV = "ARGUS_GPU_DEVICE"
+VRAM_ENV = GPU_VRAM_MB.name
+DEVICE_ENV = GPU_DEVICE.name
 PEAK_SAMPLE_S = 5.0
 
 
@@ -56,8 +56,8 @@ class LeaseNotGranted(RuntimeError):
 
 
 def train_vram_mb() -> int:
-    """The lease's footprint: ``FORGE_GPU_VRAM_MB`` if set to a positive integer, else the whole-card default."""
-    raw = os.environ.get(VRAM_ENV, "").strip()
+    """The lease's footprint: ``ARGUS_FORGE_GPU_VRAM_MB`` if set to a positive integer, else the whole-card default."""
+    raw = GPU_VRAM_MB.get() or ""
     if not raw:
         return DEFAULT_TRAIN_VRAM_MB
     try:
@@ -112,7 +112,7 @@ def _device(lease: GpuLease) -> int:
         return lease.device
     try:
         # Through cortex's settings, as its coordinator reads the same variable.
-        return int(settings.get(DEVICE_ENV) or 0)
+        return int(GPU_DEVICE.get() or 0)
     except ValueError:
         return 0
 

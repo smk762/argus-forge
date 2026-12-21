@@ -29,12 +29,19 @@ import asyncio
 import contextlib
 import hashlib
 import os
+import shlex
+import shutil
 import signal
+import tempfile
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from pathlib import Path
 
 import structlog
+from argus_cortex.fs import PathRefused, safe_join
 from argus_cortex.gpu import GpuCoordinator
+from argus_cortex.hashing import sha256_file
 
 from argus_forge import gpu
 from argus_forge.emitters import LORA_LOCATORS, TRAINER_INFO
@@ -112,20 +119,118 @@ def prepare_run(req: RunRequest) -> tuple[list[str], str]:
 _HASH_CHUNK = 1 << 20
 
 
-def lora_artifact(req: RunRequest) -> RunArtifact:
+# Config files a runnable trainer reads, by name relative to the export. Hashed
+# at launch onto RunState.config_sha256. kohya's trainer reads the two TOML
+# files; train.sh is the launcher that points at them. diffusers inlines its
+# flags in train.sh and reads metadata.jsonl from the dataset root.
+RUN_CONFIG_FILES: dict[str, tuple[str, ...]] = {
+    "kohya": (
+        "forge/kohya/config.toml",
+        "forge/kohya/dataset.toml",
+        "forge/kohya/train.sh",
+    ),
+    "diffusers": ("forge/diffusers/train.sh", "metadata.jsonl"),
+}
+
+# Files copied into the run's own directory so a later /config cannot change
+# what a live trainer reads. metadata.jsonl stays at the dataset root (the
+# imagefolder loader wants it beside the images); a writing /config for that
+# export is refused while the run is active instead.
+_SNAPSHOT_COPIES: dict[str, tuple[str, ...]] = {
+    "kohya": ("config.toml", "dataset.toml", "train.sh"),
+    "diffusers": ("train.sh",),
+}
+
+
+@dataclass(frozen=True)
+class RunLaunch:
+    """The command a run executes, and the hashes of the config it was bound to."""
+
+    command: list[str]
+    cwd: str
+    config_sha256: dict[str, str]
+    config_dir: Path
+
+
+def _under(root: Path, rel: str) -> Path:
+    """*rel* under *root*, refused if it would leave *root*."""
+    try:
+        return safe_join(root, rel)
+    except PathRefused as exc:
+        raise ForgeError(f"config path {rel!r} is not under {root}: {exc}") from exc
+
+
+def _require_config_file(path: Path, export_dir: Path) -> None:
+    if not path.is_file():
+        raise ForgeError(f"no forged config to run at {path} — run `argus-forge config {export_dir}` first")
+
+
+def _retarget_kohya_launcher(script: Path, src_out: Path, dest: Path) -> None:
+    """Point a copied kohya train.sh at the snapshot's config.toml and dataset.toml."""
+    text = script.read_text(encoding="utf-8")
+    for name in ("config.toml", "dataset.toml"):
+        target = shlex.quote(str(dest / name))
+        text = text.replace(f'"$HERE/{name}"', target)
+        text = text.replace(f"'$HERE/{name}'", target)
+        text = text.replace(f"$HERE/{name}", target)
+        text = text.replace(f'"${{HERE}}/{name}"', target)
+        text = text.replace(f"${{HERE}}/{name}", target)
+        text = text.replace(str(src_out / name), str(dest / name))
+    script.write_text(text, encoding="utf-8")
+
+
+def snapshot_run_config(req: RunRequest, dest: Path) -> RunLaunch:
+    """Copy the config *req* would run into *dest*, hash those bytes, and return the launch.
+
+    The trainer is pointed at the copies, so a later ``/config`` that rewrites
+    the export cannot change a run already started. Hashes are of the bytes the
+    trainer will read (the copies; for diffusers, ``metadata.jsonl`` is hashed
+    in place). Raises :class:`ForgeError` when a required file is missing.
+    """
+    files = RUN_CONFIG_FILES.get(req.trainer)
+    copies = _SNAPSHOT_COPIES.get(req.trainer)
+    if files is None or copies is None:
+        raise ForgeError(f"trainer {req.trainer!r} has no launcher to run (runnable: {', '.join(RUNNABLE_TRAINERS)})")
+    export_dir = resolve_export_dir(req.export_dir)
+    src_out = safe_join(export_dir, f"{FORGE_DIR_NAME}/{req.trainer}")
+    dest.mkdir(parents=True, exist_ok=True)
+    hashes: dict[str, str] = {}
+    for rel in files:
+        src = _under(export_dir, rel)
+        _require_config_file(src, export_dir)
+        hashes[rel] = sha256_file(src)
+    for name in copies:
+        src = _under(src_out, name)
+        target = _under(dest, name)
+        shutil.copyfile(src, target)
+        if name.endswith(".sh"):
+            target.chmod(target.stat().st_mode | 0o111)
+    if req.trainer == "kohya":
+        _retarget_kohya_launcher(dest / "train.sh", src_out, dest)
+        hashes["forge/kohya/train.sh"] = sha256_file(dest / "train.sh")
+        hashes["forge/kohya/config.toml"] = sha256_file(dest / "config.toml")
+        hashes["forge/kohya/dataset.toml"] = sha256_file(dest / "dataset.toml")
+    elif req.trainer == "diffusers":
+        hashes["forge/diffusers/train.sh"] = sha256_file(dest / "train.sh")
+    _, cwd = prepare_run(req)
+    return RunLaunch(command=["bash", str(dest / "train.sh")], cwd=cwd, config_sha256=hashes, config_dir=dest)
+
+
+def lora_artifact(req: RunRequest, *, config_dir: Path | None = None) -> RunArtifact:
     """The LoRA a finished run of *req* left behind: where, its sha256 and size.
 
     The location is read from the config forged for ``req.trainer`` (see
     :data:`~argus_forge.emitters.LORA_LOCATORS`), i.e. the same file the trainer
-    read. Blocking (it hashes a file of hundreds of MB), so async callers hop to a
-    thread. Raises :class:`ForgeError` when the config names no output or the
-    file is not there.
+    read. *config_dir* is the run's snapshot of that config when the run bound
+    one; otherwise the export's ``forge/<trainer>`` directory. Blocking (it
+    hashes a file of hundreds of MB), so async callers hop to a thread. Raises
+    :class:`ForgeError` when the config names no output or the file is not there.
     """
     locate = LORA_LOCATORS.get(req.trainer)
     if locate is None:
         raise ForgeError(f"trainer {req.trainer!r} has no known LoRA output")
     export_dir = resolve_export_dir(req.export_dir)
-    path = locate(export_dir / FORGE_DIR_NAME / req.trainer)
+    path = locate(config_dir if config_dir is not None else export_dir / FORGE_DIR_NAME / req.trainer)
     if not path.is_absolute():
         # Relative to the trainer's own cwd (its checkout), which forge doesn't know.
         raise ForgeError(f"the forged config names a relative LoRA output ({path}); forge cannot tell where it is")
@@ -281,50 +386,62 @@ async def astream_run(
     grants at once). The lease is released *before* the terminal event is
     yielded, so whoever acts on ``exit`` (an argus-proof eval) finds the GPU free.
 
-    *resolved* is a pre-computed ``(command, cwd)`` (from :func:`prepare_run`)
-    the server threads in to avoid re-validating; the CLI passes None.
+    *resolved* is a pre-computed ``(command, cwd)`` (from :func:`prepare_run`,
+    or from :func:`snapshot_run_config` on the server) the caller threads in to
+    avoid re-validating; the CLI passes None and this function snapshots itself.
     """
     run_id = run_id or new_run_id()
-    command, cwd = resolved if resolved is not None else prepare_run(req)
-
-    yield RunEvent(run_id=run_id, type="start", command=command, cwd=cwd)
-    if req.dry_run:
-        return
-
+    own_snapshot: Path | None = None
     try:
-        coord = coordinator if coordinator is not None else gpu.coordinator()
-    except gpu.LeaseNotGranted as exc:
-        yield RunEvent(run_id=run_id, type="error", message=f"GPU lease not granted: {exc}")
-        return
-    gated = coord.name != "none"
-    if gated:
-        yield RunEvent(run_id=run_id, type="log", message=f"[argus-forge] waiting for a GPU lease ({coord.name})")
+        if resolved is not None:
+            command, cwd = resolved
+        else:
+            prepare_run(req)
+            own_snapshot = Path(tempfile.mkdtemp(prefix=f"argus-forge-{run_id}-"))
+            launch = snapshot_run_config(req, own_snapshot)
+            command, cwd = launch.command, launch.cwd
 
-    terminal: RunEvent | None = None
-    try:
-        async with gpu.lease_training(coord, run_id) as lease:
-            if gated:
-                where = f" on {lease.node}" if lease.node else ""
-                yield RunEvent(
-                    run_id=run_id, type="log", message=f"[argus-forge] GPU lease granted via {lease.via}{where}"
-                )
-            oom = False
-            async with contextlib.aclosing(_run_process(command, cwd, child_env(req), run_id)) as events:
-                async for ev in events:
-                    if ev.type == "log":
-                        oom = oom or any(m in (ev.message or "") for m in _OOM_MARKERS)
-                        yield ev
-                    else:
-                        terminal = ev
-            if terminal is not None and (terminal.type == "error" or terminal.returncode != 0):
-                why = "out of memory" if oom else (terminal.message or f"exit {terminal.returncode}")
-                raise _RunFailed(why)
-    except gpu.LeaseNotGranted as exc:
-        terminal = RunEvent(run_id=run_id, type="error", message=f"GPU lease not granted: {exc}")
-    except _RunFailed:
-        pass
-    if terminal is not None:
-        yield terminal
+        yield RunEvent(run_id=run_id, type="start", command=command, cwd=cwd)
+        if req.dry_run:
+            return
+
+        try:
+            coord = coordinator if coordinator is not None else gpu.coordinator()
+        except gpu.LeaseNotGranted as exc:
+            yield RunEvent(run_id=run_id, type="error", message=f"GPU lease not granted: {exc}")
+            return
+        gated = coord.name != "none"
+        if gated:
+            yield RunEvent(run_id=run_id, type="log", message=f"[argus-forge] waiting for a GPU lease ({coord.name})")
+
+        terminal: RunEvent | None = None
+        try:
+            async with gpu.lease_training(coord, run_id) as lease:
+                if gated:
+                    where = f" on {lease.node}" if lease.node else ""
+                    yield RunEvent(
+                        run_id=run_id, type="log", message=f"[argus-forge] GPU lease granted via {lease.via}{where}"
+                    )
+                oom = False
+                async with contextlib.aclosing(_run_process(command, cwd, child_env(req), run_id)) as events:
+                    async for ev in events:
+                        if ev.type == "log":
+                            oom = oom or any(m in (ev.message or "") for m in _OOM_MARKERS)
+                            yield ev
+                        else:
+                            terminal = ev
+                if terminal is not None and (terminal.type == "error" or terminal.returncode != 0):
+                    why = "out of memory" if oom else (terminal.message or f"exit {terminal.returncode}")
+                    raise _RunFailed(why)
+        except gpu.LeaseNotGranted as exc:
+            terminal = RunEvent(run_id=run_id, type="error", message=f"GPU lease not granted: {exc}")
+        except _RunFailed:
+            pass
+        if terminal is not None:
+            yield terminal
+    finally:
+        if own_snapshot is not None:
+            shutil.rmtree(own_snapshot, ignore_errors=True)
 
 
 async def _run_process(command: list[str], cwd: str, env: dict[str, str], run_id: str) -> AsyncIterator[RunEvent]:

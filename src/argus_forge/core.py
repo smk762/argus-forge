@@ -6,7 +6,6 @@ thin shells around it.
 
 from __future__ import annotations
 
-import os
 import re
 import shutil
 from pathlib import Path
@@ -14,6 +13,7 @@ from pathlib import Path
 import structlog
 from argus_cortex.fs import is_within
 
+from argus_forge.declared import PATH_MAP
 from argus_forge.emitters import EMITTERS, EmitContext
 from argus_forge.emitters.base import map_path_matched
 from argus_forge.heuristics import apply_overrides
@@ -81,12 +81,12 @@ def parse_path_map(spec: str, source: str = "path_map") -> dict[str, str]:
 
 
 def env_path_map() -> dict[str, str]:
-    """The FORGE_PATH_MAP default map; raises ForgeError if it is malformed."""
-    return parse_path_map(os.environ.get(PATH_MAP_ENV, ""), source=f"{PATH_MAP_ENV} env var")
+    """The ARGUS_FORGE_PATH_MAP default map; raises ForgeError if it is malformed."""
+    return parse_path_map(PATH_MAP.get() or "", source=f"{PATH_MAP_ENV} env var")
 
 
 def resolve_path_map(req_map: dict[str, str]) -> dict[str, str]:
-    """The request's path_map merged over the FORGE_PATH_MAP env default.
+    """The request's path_map merged over the ARGUS_FORGE_PATH_MAP env default.
 
     Request entries are validated and normalized like env entries, so a
     trailing-slash spelling can neither dodge validation nor dodge being

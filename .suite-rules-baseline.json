@@ -13,11 +13,14 @@
   "compose-loopback",
   "cortex-copy",
   "cortex-fs-copy",
+  "cortex-private-import",
+  "cortex-util-copy",
   "data-path-join",
   "dockerfile-user-copy",
   "entrypoints-on-top",
   "handler-scans-all",
   "handrolled-health",
+  "inter-path-join",
   "missing-timeout",
   "model-call-bypass",
   "peer-url-fallback",
@@ -27,7 +30,9 @@
   "service-peer-label",
   "sibling-checkout-read",
   "silent-except",
+  "subprocess-timeout",
   "token-compare",
+  "unbounded-read",
   "urllib-scheme-allowlist"
  ],
  "entries": [
@@ -47,6 +52,18 @@
    "rule": "dockerfile-user-copy",
    "path": "tests/test_container.py",
    "text": "if word == \"USER\":",
+   "count": 1
+  },
+  {
+   "rule": "inter-path-join",
+   "path": "src/argus_forge/manifest.py",
+   "text": "flattened = export_dir / Path(row.rel_path).name",
+   "count": 1
+  },
+  {
+   "rule": "inter-path-join",
+   "path": "src/argus_forge/manifest.py",
+   "text": "preserved = export_dir / row.rel_path",
    "count": 1
   }
  ]

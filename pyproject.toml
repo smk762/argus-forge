@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "Training bridge: turn curated dataset exports into ready-to-run LoRA training configs (kohya_ss / OneTrainer / diffusers)"
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 authors = [{ name = "smk762" }]
 keywords = [
     "lora",
@@ -29,7 +29,6 @@ classifiers = [
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
@@ -45,21 +44,21 @@ dependencies = [
     # the consent:<release_sha256> subject ref curator writes into a consented
     # speech row's provenance. Capped below the next untested minor: cortex is pre-1.0, where a
     # minor bump may break. The bare package pulls only pydantic.
-    "argus-cortex>=0.22.0,<0.23",
+    "argus-cortex>=0.23.0,<0.24",
 ]
 
 [project.optional-dependencies]
 # argus-cortex[server] carries the suite's shared write-guard and env-flag
 # helpers (argus_cortex.server); it pulls starlette, which fastapi provides too.
-server = ["fastapi>=0.110", "uvicorn>=0.27", "python-multipart>=0.0.7", "argus-cortex[server]>=0.22.0,<0.23"]
+server = ["fastapi>=0.110", "uvicorn>=0.27", "python-multipart>=0.0.7", "argus-cortex[server]>=0.23.0,<0.24"]
 # The GPU lease a run takes: [remote] is the argus-iris broker client (httpx),
 # [yaml] reads gpu-tenant.yaml, [gpu] is NVML for the peak-VRAM report. Without
 # it the broker (ARGUS_GPU_BROKER_URL) cannot lease, and no peak is reported.
-gpu = ["argus-cortex[gpu,remote,yaml]>=0.22.0,<0.23"]
+gpu = ["argus-cortex[gpu,remote,yaml]>=0.23.0,<0.24"]
 cli = ["typer>=0.12", "rich>=13.0"]
 # httpx2 is starlette's TestClient transport (starlette >=1.x imports it; plain httpx is deprecated there).
 # The certifi floor is the first bundle without the compromised emSign ECC Root CA - G3 (see CHANGELOG 0.2.0).
-dev = ["pytest>=8.0", "hypothesis>=6.100", "argus-cortex[remote,yaml]>=0.22.0,<0.23", "pytest-asyncio>=0.23", "ruff==0.15.16", "httpx>=0.27", "httpx2>=2.7", "certifi>=2026.10.19"]
+dev = ["pytest>=8.0", "hypothesis>=6.100", "argus-cortex[remote,yaml]>=0.23.0,<0.24", "pytest-asyncio>=0.23", "ruff==0.15.16", "httpx>=0.27", "httpx2>=2.7", "certifi>=2026.10.19"]
 
 [project.scripts]
 argus-forge = "argus_forge.cli:app"
@@ -87,7 +86,7 @@ testpaths = ["tests"]
 filterwarnings = ["ignore::DeprecationWarning"]
 
 [tool.ruff]
-target-version = "py311"
+target-version = "py312"
 line-length = 120
 extend-exclude = ["src/argus_forge/_version.py"]
 

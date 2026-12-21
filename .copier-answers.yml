@@ -14,7 +14,7 @@ image_name: argus-forge
 package_name: argus_forge
 post_test: uv run --no-sync argus-forge schema --check
 project_name: argus-forge
-python_min: '3.11'
+python_min: '3.12'
 ruff_pin: 0.15.16
 test_extras: dev,server,cli
 version_build_arg: false

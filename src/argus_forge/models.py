@@ -27,6 +27,18 @@ from argus_cortex.taxonomy import (  # noqa: F401
 )
 from pydantic import BaseModel, Field, model_validator
 
+from argus_forge.declared import (
+    API_TOKEN,
+    CORS_ORIGINS,
+    EXPORT_ROOT,
+    IDEMPOTENCY_RETENTION_S,
+    MAX_ACTIVE_RUNS,
+    PATH_MAP,
+    READONLY,
+    STATE_DIR,
+    TRUSTED_HOSTS,
+)
+
 TrainerId = Literal["kohya", "onetrainer", "diffusers"]
 
 TRAINERS: tuple[TrainerId, ...] = ("kohya", "onetrainer", "diffusers")
@@ -83,51 +95,35 @@ def check_inside_export_root(field: str, value: str) -> None:
 # Caption sidecar extension (argus-lens writes these next to the images).
 CAPTION_EXT = ".txt"
 
-# Env var holding a default path_map as "container=host[,container=host...]"
-# (the compose file sets it from OUTPUT_DIR). Request-level maps win over it.
-PATH_MAP_ENV = "FORGE_PATH_MAP"
+# The deployment knobs are declared once, in argus_forge.declared; these names are what the code and the messages
+# say. Named here (not in the server module) so the CLI can talk about them without importing FastAPI.
+PATH_MAP_ENV = PATH_MAP.name
+ARGUS_ROOT_ENV = EXPORT_ROOT.name
+LEGACY_ROOT_ENV = EXPORT_ROOT.aliases[0]
+READONLY_ENV = READONLY.name
+CORS_ORIGINS_ENV = CORS_ORIGINS.name
+TRUSTED_HOSTS_ENV = TRUSTED_HOSTS.name
+STATE_DIR_ENV = STATE_DIR.name
+IDEMPOTENCY_RETENTION_ENV = IDEMPOTENCY_RETENTION_S.name
+MAX_ACTIVE_RUNS_ENV = MAX_ACTIVE_RUNS.name
+API_TOKEN_ENV = API_TOKEN.name
 
-# Deployment knobs, named here (not in the server module) so the CLI can talk
-# about them without importing FastAPI, and so there is one spelling of each.
-# Containment root for request-supplied paths; ARGUS_* is the deployment-facing
-# name (argus-halo), FORGE_EXPORT_PATH the legacy alias.
-ARGUS_ROOT_ENV = "ARGUS_FORGE_EXPORT_ROOT"
-LEGACY_ROOT_ENV = "FORGE_EXPORT_PATH"
-# Demo-safe mode: render configs, never train and never write.
-READONLY_ENV = "ARGUS_FORGE_READONLY"
-# Comma-separated browser origins allowed to call the API.
-CORS_ORIGINS_ENV = "FORGE_CORS_ORIGINS"
-# Comma-separated host names (no port) this server is reached by. A page served
-# from the server's own host:port (e.g. /docs) may write only when that host is
-# an IP literal, localhost, or listed here: argus-cortex's DNS-rebinding guard.
-TRUSTED_HOSTS_ENV = "FORGE_TRUSTED_HOSTS"
-# Directory the server keeps run records in (one JSON file per run), so a
-# restart doesn't forget them. Unset: runs are kept in memory only.
-STATE_DIR_ENV = "ARGUS_FORGE_STATE_DIR"
-# Seconds a POST /run Idempotency-Key is remembered (default 24 h); a key whose
-# run is still active is kept regardless. See argus_forge.server.idempotency.
-IDEMPOTENCY_RETENTION_ENV = "ARGUS_FORGE_IDEMPOTENCY_RETENTION_S"
-# How many runs may be active (queued for a GPU lease, or running) at once;
-# default 1, so a second POST /run is a 409 while one is active.
-MAX_ACTIVE_RUNS_ENV = "ARGUS_FORGE_MAX_ACTIVE_RUNS"
-# Service token every request but a read needs (argus-cortex ADR-0012, forge ADR-0011):
-# argus-cortex's peer_token_env("forge"), so one suite-file line reaches forge and its callers.
-# Unset, a server bound off loopback refuses those requests with 503.
-API_TOKEN_ENV = "ARGUS_FORGE_API_TOKEN"
-
-# Every env var the server reads. Tests clear these so a value exported in a
-# developer's shell cannot decide whether the security tests pass.
-SERVER_ENV_VARS: tuple[str, ...] = (
-    PATH_MAP_ENV,
-    ARGUS_ROOT_ENV,
-    LEGACY_ROOT_ENV,
-    READONLY_ENV,
-    CORS_ORIGINS_ENV,
-    TRUSTED_HOSTS_ENV,
-    STATE_DIR_ENV,
-    IDEMPOTENCY_RETENTION_ENV,
-    MAX_ACTIVE_RUNS_ENV,
-    API_TOKEN_ENV,
+# Every env var the server reads, old names included. Tests clear these so a value exported in a developer's shell
+# cannot decide whether the security tests pass.
+SERVER_ENV_VARS: tuple[str, ...] = tuple(
+    n
+    for s in (
+        PATH_MAP,
+        EXPORT_ROOT,
+        READONLY,
+        CORS_ORIGINS,
+        TRUSTED_HOSTS,
+        STATE_DIR,
+        IDEMPOTENCY_RETENTION_S,
+        MAX_ACTIVE_RUNS,
+        API_TOKEN,
+    )
+    for n in (s.name, *s.aliases)
 )
 
 
@@ -450,7 +446,7 @@ class ForgeRequest(BaseModel):
     # Prefix rewrites for absolute paths rendered into configs, e.g.
     # {"/data/out": "/home/you/argus/out"} when forge runs in a container but
     # the trainer runs on the host. Longest prefix wins; merged over the
-    # FORGE_PATH_MAP env var ("container=host,container2=host2").
+    # ARGUS_FORGE_PATH_MAP env var ("container=host,container2=host2").
     path_map: dict[str, str] = Field(default_factory=dict)
     # Render and return file contents without touching the filesystem.
     dry_run: bool = False
@@ -587,6 +583,11 @@ class RunState(BaseModel):
     # ``succeeded`` sees this too). None for a dry run, or when the trainer
     # exited 0 but left no file where its config said (``message`` says where).
     lora: RunArtifact | None = None
+    # sha256 of each config file the trainer was launched with, by name relative
+    # to the export (e.g. {"forge/kohya/config.toml": "<hex>",
+    # "forge/kohya/dataset.toml": "<hex>"}), hashed at launch from the copies
+    # the trainer reads. None on a record saved before this field existed.
+    config_sha256: dict[str, str] | None = None
 
 
 # The machine-readable ``code`` on POST /run's one-active-run 409, so a client

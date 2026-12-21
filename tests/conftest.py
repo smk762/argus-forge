@@ -169,4 +169,10 @@ def forge_stub(tmp_path: Path, trainer: str, body: str) -> Path:
     out = tmp_path / "exp" / "forge" / trainer
     out.mkdir(parents=True)
     (out / "train.sh").write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
+    if trainer == "kohya":
+        # snapshot_run_config binds a kohya run to these two files as well as train.sh.
+        (out / "config.toml").write_text('output_dir = "output"\noutput_name = "stub"\n', encoding="utf-8")
+        (out / "dataset.toml").write_text("# stub dataset\n", encoding="utf-8")
+    elif trainer == "diffusers":
+        (tmp_path / "exp" / "metadata.jsonl").write_text("{}\n", encoding="utf-8")
     return tmp_path / "exp"

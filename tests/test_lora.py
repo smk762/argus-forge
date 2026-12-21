@@ -222,9 +222,9 @@ async def test_lora_is_set_before_the_run_turns_succeeded(tmp_path: Path, monkey
     seen: list[str] = []
     real = jobs.lora_artifact
 
-    def spy(req: RunRequest):  # noqa: ANN202 - test spy
+    def spy(req: RunRequest, **kw):  # noqa: ANN202 - test spy
         seen.append(job.status)
-        return real(req)
+        return real(req, **kw)
 
     monkeypatch.setattr(jobs, "lora_artifact", spy)
     job._task = asyncio.create_task(job._drive())
@@ -244,7 +244,7 @@ async def test_a_run_that_left_no_lora_still_succeeds_and_says_so(tmp_path: Path
 async def test_a_failed_run_is_not_hashed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from argus_forge.server import jobs
 
-    monkeypatch.setattr(jobs, "lora_artifact", lambda req: pytest.fail("hashed a failed run"))
+    monkeypatch.setattr(jobs, "lora_artifact", lambda req, **_kw: pytest.fail("hashed a failed run"))
     job = _job(forge_stub(tmp_path, "kohya", "exit 2\n"))
     job._task = asyncio.create_task(job._drive())
     await asyncio.wait_for(job._task, timeout=10)

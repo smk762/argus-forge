@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import sys
 from pathlib import Path
 
@@ -393,11 +392,11 @@ def serve(
         typer.echo("Server requires: pip install argus-forge[server]", err=True)
         raise typer.Exit(1) from _exc
 
-    from argus_cortex import settings as suite_settings
     from argus_cortex.server import DEFAULT_BIND, is_loopback_host
 
     from argus_forge.core import env_path_map
-    from argus_forge.models import API_TOKEN_ENV, ARGUS_ROOT_ENV, CORS_ORIGINS_ENV, LEGACY_ROOT_ENV, ForgeError
+    from argus_forge.declared import API_TOKEN, CORS_ORIGINS, EXPORT_ROOT
+    from argus_forge.models import API_TOKEN_ENV, ARGUS_ROOT_ENV, CORS_ORIGINS_ENV, ForgeError
     from argus_forge.server import create_app, env_readonly
 
     # argus-cortex's DEFAULT_BIND (loopback), resolved here rather than as the
@@ -414,11 +413,11 @@ def serve(
     # These warnings must describe the app create_app will actually build, so
     # they resolve the same env fallbacks it does — a warning that contradicts
     # the running server sends the operator to debug a working config.
-    resolved_root = export_root or os.environ.get(ARGUS_ROOT_ENV) or os.environ.get(LEGACY_ROOT_ENV)
+    resolved_root = export_root or EXPORT_ROOT.get()
     # Normalised the way create_app normalises them, so a value that only *looks*
     # like an origin list (",", whitespace) is correctly reported as no CORS at
     # all rather than silently suppressing the warning for a server that has none.
-    env_origins = [o for o in (os.environ.get(CORS_ORIGINS_ENV) or "").split(",") if o.strip().rstrip("/")]
+    env_origins = [o for o in (CORS_ORIGINS.get() or "").split(",") if o.strip().rstrip("/")]
     cors_on = bool(cors or cors_origin or cors_any or env_origins)
     readonly = no_run or env_readonly()
 
@@ -433,7 +432,7 @@ def serve(
             "Demo-safe mode: /run, and a /config that isn't a dry run, are refused with 403 (nothing is written).",
             err=True,
         )
-    if not is_loopback_host(host) and not suite_settings.get(API_TOKEN_ENV):
+    if not is_loopback_host(host) and not API_TOKEN.get():
         typer.echo(
             f"Bound off loopback with no {API_TOKEN_ENV}: every request but a read (/inspect, /config, /run) "
             "is refused with 503 until it is set.",

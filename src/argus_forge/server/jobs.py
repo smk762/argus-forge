@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import shutil
 import tempfile
 import threading
 from collections import deque
@@ -40,12 +41,13 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import structlog
+from argus_cortex.fs import fsync_dir
 from argus_cortex.timestamps import utc_now_iso
 from pydantic import ValidationError
 
 from argus_forge.manifest import resolve_export_dir
 from argus_forge.models import ForgeError, RunArtifact, RunEvent, RunRequest, RunState, RunStatus, run_is_active
-from argus_forge.runner import astream_run, lora_artifact, new_run_id
+from argus_forge.runner import astream_run, lora_artifact, new_run_id, snapshot_run_config
 
 logger = structlog.get_logger()
 
@@ -75,21 +77,6 @@ INTERRUPTED_MESSAGE = (
 
 # A run id as new_run_id makes it; anything else in the state dir is not ours.
 _RUN_ID = re.compile(r"[0-9a-f]{32}")
-
-
-def _fsync_dir(directory: Path) -> None:
-    """Make a rename in *directory* durable (a no-op where directories can't be opened)."""
-    try:
-        fd = os.open(directory, os.O_RDONLY)
-    except OSError as exc:
-        logger.debug("run_dir_fsync_skipped", dir=str(directory), error=repr(exc))
-        return
-    try:
-        os.fsync(fd)
-    except OSError as exc:
-        logger.warning("run_dir_fsync_failed", dir=str(directory), error=repr(exc))
-    finally:
-        os.close(fd)
 
 
 class RunStore:
@@ -128,16 +115,25 @@ class RunStore:
                     os.fsync(fh.fileno())
                 os.replace(tmp, path)
                 tmp = None
-                _fsync_dir(self.dir)
+                fsync_dir(self.dir)
         except (OSError, ValueError) as exc:  # ValueError: a foreign run id, or text that isn't valid UTF-8
             logger.error("run_record_save_failed", run_id=state.run_id, error=repr(exc))
         finally:
             if tmp is not None:
                 tmp.unlink(missing_ok=True)
 
+    def snapshot_dir(self, run_id: str) -> Path:
+        """The directory holding *run_id*'s config copies, beside its JSON record."""
+        if not _RUN_ID.fullmatch(run_id):
+            raise ValueError(f"not a run id: {run_id!r}")
+        return self.dir / run_id
+
     def delete(self, run_id: str) -> None:
         try:
             self._path(run_id).unlink(missing_ok=True)
+            snapshot = self.snapshot_dir(run_id)
+            if snapshot.is_dir():
+                shutil.rmtree(snapshot, ignore_errors=True)
         except (OSError, ValueError) as exc:
             logger.error("run_record_delete_failed", run_id=run_id, error=repr(exc))
 
@@ -206,6 +202,9 @@ class Job:
         self.started_at = utc_now_iso("auto")
         self.ended_at: str | None = None
         self.lora: RunArtifact | None = None
+        self.config_sha256: dict[str, str] | None = None
+        self.config_dir: Path | None = None
+        self._snapshot_tmp: tempfile.TemporaryDirectory[str] | None = None
         self._store = store
         self._events: deque[RunEvent] = deque(maxlen=MAX_BUFFERED_EVENTS)
         # Count of every event ever published, so a viewer's cursor can be an
@@ -236,6 +235,11 @@ class Job:
         job.returncode = state.returncode
         job.message = state.message
         job.lora = state.lora
+        job.config_sha256 = state.config_sha256
+        if store is not None:
+            snapshot = store.snapshot_dir(state.run_id)
+            if snapshot.is_dir():
+                job.config_dir = snapshot
         job._publish(RunEvent(run_id=job.run_id, type="start", command=job.command, cwd=state.cwd))
         if state.status == "running":
             job.message = INTERRUPTED_MESSAGE
@@ -293,6 +297,7 @@ class Job:
             cwd=self.cwd,
             message=self.message,
             lora=self.lora,
+            config_sha256=self.config_sha256,
         )
 
     @property
@@ -421,7 +426,7 @@ class Job:
                 # Before _finalize, so a poller that sees `succeeded` sees the LoRA
                 # too. Off the loop: it hashes a file of hundreds of MB.
                 try:
-                    self.lora = await asyncio.to_thread(lora_artifact, self.req)
+                    self.lora = await asyncio.to_thread(lora_artifact, self.req, config_dir=self.config_dir)
                 except ForgeError as exc:
                     self.message = f"the trainer exited 0, but forge found no LoRA: {exc}"
                     logger.warning("run_lora_missing", run_id=self.run_id, error=str(exc))
@@ -505,9 +510,31 @@ class JobRegistry:
         """Create a job and launch it on a background task (needs a running loop).
 
         The task is independent of the caller, so the run continues after the
-        request that started it returns or disconnects.
+        request that started it returns or disconnects. *command* and *cwd* are
+        the values :func:`~argus_forge.runner.prepare_run` returned; the job
+        snapshots the config and launches the copies, so those two are only the
+        pre-snapshot validation result.
         """
-        job = Job(new_run_id(), req, command, cwd, self._store)
+        del command, cwd
+        run_id = new_run_id()
+        snapshot_tmp: tempfile.TemporaryDirectory[str] | None = None
+        if self._store is not None:
+            config_dir = self._store.snapshot_dir(run_id)
+        else:
+            snapshot_tmp = tempfile.TemporaryDirectory(prefix=f"argus-forge-{run_id}-")
+            config_dir = Path(snapshot_tmp.name)
+        try:
+            launch = snapshot_run_config(req, config_dir)
+        except Exception:
+            if snapshot_tmp is not None:
+                snapshot_tmp.cleanup()
+            elif config_dir.is_dir():
+                shutil.rmtree(config_dir, ignore_errors=True)
+            raise
+        job = Job(run_id, req, launch.command, launch.cwd, self._store)
+        job.config_sha256 = launch.config_sha256
+        job.config_dir = launch.config_dir
+        job._snapshot_tmp = snapshot_tmp
         job.save()  # so a restart mid-run knows the run existed
         job._task = asyncio.create_task(job._drive())
         self._jobs[job.run_id] = job
@@ -529,6 +556,14 @@ class JobRegistry:
         """
         return sorted((job for job in self._jobs.values() if job.holds_a_slot), key=lambda job: job.started_at)
 
+    def active_run_for_export(self, export_dir: str) -> Job | None:
+        """The active non-dry run training *export_dir*, if any."""
+        resolved = str(resolve_export_dir(export_dir))
+        for job in self.active_runs():
+            if job.export_dir == resolved:
+                return job
+        return None
+
     async def shutdown(self) -> None:
         """Cancel every in-flight run (server stopping) so no trainer is left
         without an owner in this process. Cancels concurrently so total time is
@@ -548,3 +583,6 @@ class JobRegistry:
             self._jobs.pop(job.run_id, None)
             if self._store is not None:
                 self._store.delete(job.run_id)
+            elif job._snapshot_tmp is not None:
+                job._snapshot_tmp.cleanup()
+                job._snapshot_tmp = None

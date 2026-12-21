@@ -791,6 +791,21 @@
           "title": "Command",
           "type": "array"
         },
+        "config_sha256": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Config Sha256"
+        },
         "cwd": {
           "anyOf": [
             {

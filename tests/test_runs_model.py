@@ -20,8 +20,8 @@ Example tests cover the known paths one by one; this checks that no order of the
 from __future__ import annotations
 
 import asyncio
-import inspect
 import shutil
+import sys
 import tempfile
 import threading
 from collections.abc import AsyncIterator, Coroutine
@@ -509,9 +509,35 @@ class RunsModel(RuleBasedStateMachine):
                 assert view.got[0] == 0 and view.got == sorted(set(view.got))
 
 
-def test_runs_model_does_not_leave_its_base_directory_set() -> None:
-    source = inspect.getsource(test_no_sequence_of_run_events_breaks_the_registry)
-    assert "finally:" in source and "RunsModel.base" in source
+_NO_BASE = object()
+
+
+@pytest.mark.parametrize("had_base", [False, True], ids=["no-base-before", "base-before"])
+@pytest.mark.parametrize("fails", [False, True], ids=["run-ok", "run-raises"])
+def test_runs_model_does_not_leave_its_base_directory_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, had_base: bool, fails: bool
+) -> None:
+    # Run the real test body with the state machine stubbed out: no example runs, and the stub can fail.
+    before: object = tmp_path / "before" if had_base else _NO_BASE
+    if had_base:
+        monkeypatch.setattr(RunsModel, "base", before, raising=False)
+    else:
+        monkeypatch.delattr(RunsModel, "base", raising=False)
+    seen: list[object] = []
+
+    def fake_run(machine: type[RuleBasedStateMachine], *, settings: object) -> None:
+        seen.append(getattr(machine, "base", None))
+        if fails:
+            raise RuntimeError("stub failure")
+
+    monkeypatch.setattr(sys.modules[__name__], "run_state_machine_as_test", fake_run)
+    if fails:
+        with pytest.raises(RuntimeError, match="stub failure"):
+            test_no_sequence_of_run_events_breaks_the_registry(tmp_path)
+    else:
+        test_no_sequence_of_run_events_breaks_the_registry(tmp_path)
+    assert seen == [tmp_path], "the base directory must be set while the state machine runs"
+    assert RunsModel.__dict__.get("base", _NO_BASE) is before, "RunsModel.base must be restored afterwards"
 
 
 def test_no_sequence_of_run_events_breaks_the_registry(tmp_path: Path) -> None:

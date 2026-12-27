@@ -153,12 +153,15 @@ def test_a_key_survives_a_restart_with_a_state_dir(tmp_path: Path) -> None:
         assert len(client.get("/runs").json()) == 1
 
 
-def test_without_a_state_dir_keys_are_in_memory(tmp_path: Path) -> None:
+def test_without_a_state_dir_keys_are_in_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
     export = forge_stub(tmp_path, "kohya", "exit 0\n")
+    before = {path.relative_to(tmp_path) for path in tmp_path.rglob("*") if path.is_file()}
     with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         run_id = client.post("/run", json=_body(export), headers={KEY: "k-mem"}).json()["run_id"]
         assert client.post("/run", json=_body(export), headers={KEY: "k-mem"}).json()["run_id"] == run_id
-    assert not list(tmp_path.rglob("idempotency"))
+    after = {path.relative_to(tmp_path) for path in tmp_path.rglob("*") if path.is_file()}
+    assert after == before
 
 
 def test_an_expired_key_is_pruned_but_never_while_its_run_is_active(tmp_path: Path) -> None:

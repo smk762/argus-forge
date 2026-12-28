@@ -199,6 +199,35 @@ async def test_peak_vram_is_the_drop_below_the_launch_baseline(monkeypatch: pyte
     assert lease.peak_vram_mb == 11000
 
 
+async def test_a_cancel_while_the_sampler_stops_reaches_the_caller() -> None:
+    """The caller's cancel is not taken for the sampler's own, and one from before the stop is not raised again."""
+
+    async def sampler() -> None:
+        await asyncio.sleep(60)
+
+    task = asyncio.create_task(sampler())
+    await asyncio.sleep(0)
+    caller = asyncio.create_task(gpu._stop(task))
+    await asyncio.sleep(0)  # the caller is now waiting for the sampler to stop
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    assert task.cancelled()
+
+    async def already_cancelled() -> str:
+        other = asyncio.create_task(sampler())
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            await gpu._stop(other)
+        return "stopped"
+
+    late = asyncio.create_task(already_cancelled())
+    await asyncio.sleep(0)
+    late.cancel()
+    assert await late == "stopped"
+
+
 async def _raising_stop(_task: asyncio.Task[None] | None) -> None:
     raise RuntimeError("sampler stop failed")
 

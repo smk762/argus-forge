@@ -201,6 +201,25 @@ def exported_collisions(rows: list[ManifestRow], resolved: list[Path | None]) ->
     return {dest: list(rels) for dest, rels in claims.items() if len(rels) > 1}
 
 
+def caption_sidecar_collisions(resolved: list[Path | None]) -> dict[Path, list[Path]]:
+    """Caption sidecars that two or more distinct exported images would share.
+
+    :func:`caption_path` replaces the image suffix, so ``photo.jpg`` and
+    ``photo.png`` in one directory both read ``photo.txt``. Copying either
+    source caption would pair it with the other image as well. Basename
+    collisions (:func:`exported_collisions`) are a different case: several
+    rows land on one file, not two files on one sidecar.
+
+    Maps each shared sidecar to the distinct exported images that claim it,
+    in first-seen order.
+    """
+    claims: dict[Path, dict[Path, None]] = {}
+    for dest in resolved:
+        if dest is not None:
+            claims.setdefault(caption_path(dest), {})[dest] = None
+    return {sidecar: list(images) for sidecar, images in claims.items() if len(images) > 1}
+
+
 def scan_export(
     export_dir: Path,
     category: TargetCategory | None = None,

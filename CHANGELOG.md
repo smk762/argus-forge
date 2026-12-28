@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Two exported images that share a stem (`photo.jpg` and `photo.png`) no longer share one collected `.txt`.
+  Forge warns and leaves both uncaptioned, the same rule as a basename collision.
+
 ## [0.5.1] - 2026-12-28
 
 ### Fixed

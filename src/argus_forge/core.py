@@ -20,6 +20,7 @@ from argus_forge.heuristics import apply_overrides
 from argus_forge.manifest import (
     FORGE_DIR_NAME,
     caption_path,
+    caption_sidecar_collisions,
     exported_collisions,
     resolve_export_dir,
     resolve_rows,
@@ -110,10 +111,11 @@ def collect_captions(
     argus-lens captions the manifest's ``abs_path`` entries, so sidecars land
     beside the originals — not beside the exported copies trainers read. This
     closes that gap. Existing sidecars in the export are never overwritten,
-    and files in *skip* (basename collisions — see :func:`exported_collisions`)
-    are left uncaptioned rather than paired with a caption that may describe
-    different pixels. *resolved* is :func:`resolve_rows` output, passable to
-    avoid re-stat()ing every row.
+    and files in *skip* (basename collisions — see :func:`exported_collisions`
+    — and stem collisions that share one ``.txt`` — see
+    :func:`caption_sidecar_collisions`) are left uncaptioned rather than
+    paired with a caption that may describe different pixels. *resolved* is
+    :func:`resolve_rows` output, passable to avoid re-stat()ing every row.
 
     ``abs_path`` is manifest-supplied, so on a server it is exactly as untrusted
     as the request that named the export dir: *source_root* fences it, and a
@@ -204,6 +206,28 @@ def forge_config(req: ForgeRequest, *, caption_source_root: str | None = None) -
         note += "); re-export so selections land at distinct paths (argus-curator 2.x de-collides shared basenames; a 1.x export can preserve folder structure)"
         warnings.append(note)
 
+    sidecar_collisions = caption_sidecar_collisions(resolved)
+    skip_captions = set(collisions)
+    for sidecar, images in sorted(sidecar_collisions.items()):
+        skip_captions.update(images)
+        shown_images = []
+        for dest in images:
+            try:
+                shown_images.append(str(dest.relative_to(export_dir)))
+            except ValueError:
+                shown_images.append(str(dest))
+        try:
+            shown_sidecar = str(sidecar.relative_to(export_dir))
+        except ValueError:
+            shown_sidecar = str(sidecar)
+        note = f"caption sidecar collision: {', '.join(shown_images)} share {shown_sidecar} — "
+        note += "one .txt cannot describe every image with that stem, so caption pairing is ambiguous "
+        note += "(skipped caption collection for them"
+        if sidecar.exists():
+            note += f"; the existing {sidecar.name} may be mispaired — verify or delete it"
+        note += "); re-export so each image has a distinct stem"
+        warnings.append(note)
+
     captions_collected = 0
     if req.collect_captions and rows:
         captions_collected, captions_refused = collect_captions(
@@ -211,7 +235,7 @@ def forge_config(req: ForgeRequest, *, caption_source_root: str | None = None) -
             rows,
             dry_run=req.dry_run,
             resolved=resolved,
-            skip=set(collisions),
+            skip=skip_captions,
             source_root=Path(caption_source_root) if caption_source_root else None,
         )
         if captions_collected and req.dry_run:

@@ -263,6 +263,43 @@ def test_stem_collision_warns_and_skips_caption(tmp_path: Path) -> None:
     assert (export / "photo.jpg").is_file() and (export / "photo.png").is_file()
 
 
+def test_stem_collision_preserves_full_image_list_for_emitters(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    from argus_forge.server import create_app
+
+    export = _stem_collision_export(tmp_path)
+    # Add a non-colliding image in a nested folder so both diffusers' per-image
+    # metadata.jsonl and kohya's per-directory subsets depend on the full scan.
+    extra_dir = export / "other"
+    extra_dir.mkdir()
+    (extra_dir / "solo.png").write_bytes(PNG_1PX)
+    (extra_dir / "solo.txt").write_text("solo caption", encoding="utf-8")
+
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
+        df_resp = client.post(
+            "/config",
+            json={"export_dir": str(export), "trainer": "diffusers", "dry_run": True},
+        )
+        assert df_resp.status_code == 200
+        df = df_resp.json()
+        assert df["dataset"]["image_count"] == 3
+        metadata = next(f["content"] for f in df["files"] if f["name"] == "metadata.jsonl")
+        records = {row["file_name"]: row["text"] for row in (json.loads(line) for line in metadata.splitlines())}
+        assert set(records) == {"other/solo.png", "photo.jpg", "photo.png"}
+        assert records["other/solo.png"] == "solo caption"
+
+        kohya_resp = client.post(
+            "/config",
+            json={"export_dir": str(export), "trainer": "kohya", "dry_run": True},
+        )
+        assert kohya_resp.status_code == 200
+        kohya = kohya_resp.json()
+        dataset_toml = tomllib.loads(next(f["content"] for f in kohya["files"] if f["name"].endswith("dataset.toml")))
+        subset_dirs = {sub["image_dir"] for sub in dataset_toml["datasets"][0]["subsets"]}
+        assert subset_dirs == {str(export), str(extra_dir)}
+
+
 def test_no_collision_for_preserved_structure(export_factory: ExportFactory) -> None:
     export = export_factory(n=4, preserve_structure=True, source_captions=4)
     result = forge_config(ForgeRequest(export_dir=str(export), trainer="kohya"))

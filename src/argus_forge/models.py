@@ -677,13 +677,26 @@ WIRE_TITLE = "argus-forge wire contract"
 def _speech_backend_schema(schema: dict) -> dict:
     """JSON Schema cannot see TargetProfile's speech before-validator: a speech
     profile that omits ``target_backend`` is ``None``, not the image default ``sdxl``.
+
+    Enforce the rule with actual constraints rather than non-enforced ``default``
+    annotations: speech-branch allows only null or a known TTS family, image-branch
+    requires a non-null string backend.
     """
     profile = schema.get("$defs", {}).get("TargetProfile")
     if not isinstance(profile, dict):
         return schema
     profile["if"] = {"properties": {"modality": {"const": "speech"}}, "required": ["modality"]}
-    profile["then"] = {"properties": {"target_backend": {"default": None}}}
-    profile["else"] = {"properties": {"target_backend": {"default": "sdxl"}}}
+    profile["then"] = {
+        "properties": {
+            "target_backend": {
+                "anyOf": [
+                    {"type": "null"},
+                    {"enum": ["qwen3-tts", "xtts-v2"], "type": "string"},
+                ]
+            }
+        }
+    }
+    profile["else"] = {"properties": {"target_backend": {"type": "string"}}}
     return schema
 
 

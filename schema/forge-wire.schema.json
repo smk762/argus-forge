@@ -946,7 +946,7 @@
       "else": {
         "properties": {
           "target_backend": {
-            "default": "sdxl"
+            "type": "string"
           }
         }
       },
@@ -1032,7 +1032,18 @@
       "then": {
         "properties": {
           "target_backend": {
-            "default": null
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "enum": [
+                  "qwen3-tts",
+                  "xtts-v2"
+                ],
+                "type": "string"
+              }
+            ]
           }
         }
       },

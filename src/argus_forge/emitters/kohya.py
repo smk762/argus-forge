@@ -35,7 +35,8 @@ def lora_file(out_dir: Path) -> Path:
     output_dir, output_name = data.get("output_dir"), data.get("output_name")
     if not isinstance(output_dir, str) or not isinstance(output_name, str) or not output_name:
         raise ForgeError(f"{config} names no output_dir and output_name")
-    return Path(output_dir) / f"{output_name}{LORA_SUFFIX}"
+    # The trainer's own config, followed on purpose.
+    return Path(output_dir) / f"{output_name}{LORA_SUFFIX}"  # nosemgrep: inter-path-join
 
 
 def emit(ctx: EmitContext) -> list[GeneratedFile]:

@@ -62,25 +62,35 @@ def test_snapshot_hashes_the_copied_bytes_when_the_export_changes_during_copy(
     tmp_path: Path, export_factory: ExportFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Hashes are of the snapshot the trainer reads, even if /config rewrites the export mid-copy."""
-    import shutil
-
     from argus_forge import runner
 
     export = export_factory(n=5)
     forge_config(ForgeRequest(export_dir=str(export), trainer="kohya"))
     original = (export / "forge/kohya/config.toml").read_bytes()
-    real_copy = shutil.copyfile
+    hijacked = b'output_dir = "hijacked"\noutput_name = "other"\n'
+    hashed: list[Path] = []
+    real_sha256 = runner.sha256_file
 
-    def copy_then_rewrite(src: object, dst: object) -> object:
-        result = real_copy(src, dst)
-        Path(src).write_text('output_dir = "hijacked"\noutput_name = "other"\n', encoding="utf-8")
-        return result
+    def copy_while_rewriting(src: object, dst: object) -> object:
+        data = Path(src).read_bytes()
+        if Path(src).name == "config.toml":
+            Path(src).write_bytes(hijacked)
+        Path(dst).write_bytes(data)
+        return dst
 
-    monkeypatch.setattr(runner.shutil, "copyfile", copy_then_rewrite)
+    def spy_sha256(path: Path) -> str:
+        hashed.append(Path(path))
+        return real_sha256(path)
+
+    monkeypatch.setattr(runner.shutil, "copyfile", copy_while_rewriting)
+    monkeypatch.setattr(runner, "sha256_file", spy_sha256)
     dest = tmp_path / "snap"
     launch = snapshot_run_config(RunRequest(export_dir=str(export), trainer="kohya"), dest)
+    assert (export / "forge/kohya/config.toml").read_bytes() == hijacked
     assert (dest / "config.toml").read_bytes() == original
     assert launch.config_sha256["forge/kohya/config.toml"] == hashlib.sha256(original).hexdigest()
+    assert dest / "config.toml" in hashed
+    assert export / "forge/kohya/config.toml" not in hashed
 
 
 def test_retarget_quotes_a_snapshot_path_with_spaces(tmp_path: Path, export_factory: ExportFactory) -> None:

@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from argus_forge.core import forge_config
 from argus_forge.manifest import FORGE_DIR_NAME
 from argus_forge.models import ForgeRequest, RunRequest
-from argus_forge.runner import snapshot_run_config
+from argus_forge.runner import _replace_in_shell, snapshot_run_config
 from argus_forge.server import create_app, jobs
 
 
@@ -91,6 +91,22 @@ def test_snapshot_hashes_the_copied_bytes_when_the_export_changes_during_copy(
     assert launch.config_sha256["forge/kohya/config.toml"] == hashlib.sha256(original).hexdigest()
     assert dest / "config.toml" in hashed
     assert export / "forge/kohya/config.toml" not in hashed
+
+
+def test_replace_in_shell_matches_the_longest_overlapping_ref() -> None:
+    """A shorter placeholder must not consume a longer name that starts with it.
+
+    First-match scanning, and a refs tuple that lists the short name first,
+    turned ``$DATA_DIR`` into the quoted path plus a literal ``_DIR``.
+    """
+    path = "/tmp/data dir"
+    text = "echo $DATA_DIR $DATA"
+    quoted = "'/tmp/data dir'"
+    want = f"echo {quoted} {quoted}"
+    # Shorter name first — the order that used to win and leave a literal suffix.
+    assert _replace_in_shell(text, ("$DATA", "$DATA_DIR"), path) == want
+    # The same text with the longer name first must not depend on tuple order.
+    assert _replace_in_shell(text, ("$DATA_DIR", "$DATA"), path) == want
 
 
 def test_retarget_quotes_a_snapshot_path_with_spaces(tmp_path: Path, export_factory: ExportFactory) -> None:

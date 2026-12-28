@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Two exported images that share a stem (`photo.jpg` and `photo.png`) no longer share one collected `.txt`.
   Forge warns and leaves both uncaptioned, the same rule as a basename collision.
+- Cancelling a run while forge is hashing its LoRA no longer turns a trainer exit 0 into `cancelled`.
+  The hash finishes and the run stays `succeeded` with its artifact.
 
 ## [0.5.1] - 2026-12-28
 

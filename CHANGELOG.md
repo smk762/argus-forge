@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Forge warns and leaves both uncaptioned, the same rule as a basename collision.
 - Cancelling a run while forge is hashing its LoRA no longer turns a trainer exit 0 into `cancelled`.
   The hash finishes and the run stays `succeeded` with its artifact.
+- Caption collection no longer writes through a dangling `.txt` symlink in the export, which created the link's target
+  outside it. The link is left alone and the image stays uncaptioned.
 
 ## [0.5.1] - 2026-12-28
 

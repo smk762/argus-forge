@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-28
+
 ### Fixed
 
 - `output_name` must be a file name: a value with a path separator, a control character, or `.`/`..` alone is refused,
@@ -22,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Idempotency-Key` records are fsynced, so a host crash is far less likely to lose one and start a second run.
 - The server removes the temporary run-record files a killed save left in the state directory.
 - A form feed or Unicode line separator in the suite file no longer hides an unreadable `ARGUS_FORGE_READONLY` line.
+- The wire schema lists the only names a run's `env` may set, and gives a speech profile no default `target_backend`.
+  The server already behaved this way.
 
 ## [0.5.0] - 2026-12-21
 
@@ -626,7 +630,8 @@ First tagged release — the version that publishes `ghcr.io/smk762/argus-forge`
   literal string `latest` for a non-semver `v*` tag; and `latest` is no longer
   repointed by a prerelease tag.
 
-[Unreleased]: https://github.com/smk762/argus-forge/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/smk762/argus-forge/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/smk762/argus-forge/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/smk762/argus-forge/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/smk762/argus-forge/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/smk762/argus-forge/compare/v0.2.0...v0.3.0

@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - With `ARGUS_FORGE_MAX_ACTIVE_RUNS` above 1, a second `POST /run` for an export and trainer that already has an active
   run is a 409 `run_active`. Both runs used to start and write the same `output/`, overwriting each other's LoRA.
+- A 1.x manifest row that resolves to a file forge doesn't train on (under `forge/`, in a dotdir, or not a supported
+  image) counts as missing from disk, as a 2.x row already did.
 - Two exported images that share a stem (`photo.jpg` and `photo.png`) no longer share one collected `.txt`.
   Forge warns and leaves both uncaptioned, the same rule as a basename collision.
 - Cancelling a run while forge is hashing its LoRA no longer turns a trainer exit 0 into `cancelled`.

@@ -153,9 +153,9 @@ def exported_location(export_dir: Path, row: ManifestRow) -> Path | None:
     ``<dest>/<rel_path>`` (structure preserved) or ``<dest>/<basename>``
     (flattened) — probe both.
 
-    The exported_path branch also requires the destination to be a dataset
-    member (:func:`_is_dataset_member`), so a row can never resolve to a file
-    that :func:`find_images` would exclude and the trainer would never see.
+    Every candidate must also be a dataset member (:func:`_is_dataset_member`),
+    so a row can never resolve to a file that :func:`find_images` would exclude
+    and the trainer would never see.
     """
     if manifest_major(row.manifest_version) in MAJORS_REQUIRING_EXPORTED_PATH:
         if row.exported_path is None:  # unreachable: guaranteed by ManifestRow validation
@@ -164,12 +164,10 @@ def exported_location(export_dir: Path, row: ManifestRow) -> Path | None:
         if exported is not None and exported.is_file() and _is_dataset_member(PurePosixPath(row.exported_path)):
             return exported
         return None
-    preserved = _under_export(export_dir, row.rel_path)
-    if preserved is not None and preserved.is_file():
-        return preserved
-    flattened = _under_export(export_dir, Path(row.rel_path).name)
-    if flattened is not None and flattened.is_file():
-        return flattened
+    for rel in (row.rel_path, Path(row.rel_path).name):
+        probed = _under_export(export_dir, rel)
+        if probed is not None and probed.is_file() and _is_dataset_member(PurePosixPath(rel)):
+            return probed
     return None
 
 

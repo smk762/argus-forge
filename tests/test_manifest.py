@@ -218,6 +218,24 @@ def test_manifest_1x_nested_preserved_structure_resolves(export_factory: ExportF
     assert info.missing_from_disk == 0
 
 
+@pytest.mark.parametrize("rel", ["forge/x.png", ".cache/x.png", "x.gif"])
+def test_manifest_1x_row_outside_the_dataset_view_counts_missing(tmp_path: Path, rel: str) -> None:
+    """The legacy probe follows find_images too: a file it excludes is missing, not present."""
+    export = tmp_path / "legacy_odd"
+    (export / rel).parent.mkdir(parents=True)
+    (export / rel).write_bytes(PNG_1PX)
+    (export / "keep.png").write_bytes(PNG_1PX)
+    rows = [{"manifest_version": "1.0", "rel_path": r, "abs_path": f"/s/{r}"} for r in ("keep.png", rel)]
+    (export / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    info, _ = inspect_export(export)
+    assert (info.image_count, info.missing_from_disk) == (1, 1)
+    # Flattened, the same row lands at its basename, which does count.
+    if rel != "x.gif":
+        (export / "x.png").write_bytes(PNG_1PX)
+        info, _ = inspect_export(export)
+        assert (info.image_count, info.missing_from_disk) == (2, 0)
+
+
 def test_scan_export_exposes_reusable_resolved_and_images(export_factory: ExportFactory) -> None:
     """scan_export returns the resolved + images it already built (so forge_config
     resolves and walks the tree once), and its summary view equals inspect_export."""

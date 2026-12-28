@@ -46,8 +46,19 @@ def test_adr_0011_records_that_lan_reads_stay_open() -> None:
 
 
 def test_release_publish_skips_an_already_uploaded_version() -> None:
-    text = (REPO / ".github/workflows/release.yml").read_text(encoding="utf-8")
-    assert text.count("skip-existing: true") >= 2
+    import yaml
+
+    workflow = yaml.safe_load((REPO / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+    # Find every step that invokes the PyPI publish action and assert it has
+    # skip-existing: true in its with: block.
+    for job in workflow.get("jobs", {}).values():
+        for step in job.get("steps", ()):
+            uses = step.get("uses", "")
+            if "pypa/gh-action-pypi-publish" in uses:
+                with_block = step.get("with", {})
+                assert with_block.get("skip-existing") is True, (
+                    f"publish step in job '{job}' is missing with.skip-existing: true"
+                )
 
 
 def test_every_write_route_is_refused_or_known_safe_under_readonly(tmp_path: Path) -> None:

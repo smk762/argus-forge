@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -177,7 +178,7 @@ def run(
     as_json: bool = Option(False, "--json", help="Stream raw NDJSON RunEvents instead of human-readable output"),
 ) -> None:
     """Run a forged training config: shell out to the trainer, streaming progress."""
-    from argus_forge.models import ForgeError, RunRequest
+    from argus_forge.models import TRAINER_SCRIPT_ENV_KEYS, ForgeError, RunRequest
     from argus_forge.runner import astream_run
 
     env_map: dict[str, str] = {}
@@ -187,6 +188,9 @@ def run(
             typer.echo(f"Error: --env expects KEY=VALUE, got {item!r}", err=True)
             raise typer.Exit(1)
         env_map[key] = val
+    # A request may not say which trainer code runs, but this is the user's own
+    # shell: --env sets these as `KEY=VALUE argus-forge run` would.
+    own_env = {k: env_map.pop(k) for k in TRAINER_SCRIPT_ENV_KEYS if k in env_map}
 
     try:
         req = RunRequest(
@@ -198,6 +202,7 @@ def run(
     except ValueError as exc:  # pydantic ValidationError, e.g. an unknown --trainer
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1) from exc
+    os.environ.update(own_env)
 
     async def drive() -> int:
         returncode: int | None = None

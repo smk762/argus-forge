@@ -42,8 +42,8 @@ smk762/argus-forge#74, latest comment).
 
 ## Decision
 
-- A request's `env` may set only `models.RUN_ENV_KEYS` (`SD_SCRIPTS_DIR`, `DIFFUSERS_SCRIPT`, `CUDA_VISIBLE_DEVICES`,
-  `HF_HOME`, `HF_HUB_OFFLINE`). `runner.prepare_run` refuses any other key with a `ForgeError`: a 400 from the server, a
+- A request's `env` may set only `models.RUN_ENV_KEYS` (`CUDA_VISIBLE_DEVICES`, `HF_HOME`,
+  `HF_HUB_OFFLINE`). `runner.prepare_run` refuses any other key with a `ForgeError`: a 400 from the server, a
   non-zero exit from the CLI (smk762/argus-forge#49).
 - `runner.child_env` removes `runner.SECRET_ENV_KEYS` (`ARGUS_GPU_BROKER_TOKEN`, `ARGUS_ADMIN_TOKEN`,
   `AI_AUDIT_API_TOKEN`) from the trainer's environment and keeps the rest (smk762/argus-forge#49).
@@ -70,8 +70,9 @@ smk762/argus-forge#74, latest comment).
   (smk762/argus-forge#49).
 - `test_no_compose_file_mounts_the_suite_file` also refuses a mount of the `/etc/argus` directory, which would
   hand the container the file as ADR-0009 does (smk762/argus-forge#74, latest comment).
-- Gap: `SD_SCRIPTS_DIR` and `DIFFUSERS_SCRIPT` stay request-settable; pinning them to server-side roots "would be a
-  separate change" (smk762/argus-forge#49).
+- `SD_SCRIPTS_DIR` and `DIFFUSERS_SCRIPT` (`models.TRAINER_SCRIPT_ENV_KEYS`) name the code a run executes, so a request
+  may not set them: they come from the server's own environment, or from the CLI user's shell or `--env`. #49 left them
+  request-settable as "a separate change"; `test_server::test_run_refuses_a_caller_chosen_trainer_script` holds it now.
 
 ## When to revisit
 

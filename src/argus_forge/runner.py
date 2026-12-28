@@ -7,11 +7,13 @@ server's ``POST /run`` are thin shells around :func:`astream_run`.
 
 Trust model: ``/run`` executes a script forge generated, on the shared dataset
 volume — the single-user LAN assumption of ``/config``. But note this is *not*
-sandboxed: the environment is caller-supplied and a trainer script runs real
-code, so treat reaching the port as equivalent to shell access on the host.
-A request's env may set only :data:`~argus_forge.models.RUN_ENV_KEYS` (where
-the trainer checkout lives, which GPU and model cache): every loader, shell and
-interpreter hook is refused. The child inherits the server's environment less
+sandboxed: a trainer script runs real code, so treat reaching the port as
+equivalent to shell access on the host.
+A request's env may set only :data:`~argus_forge.models.RUN_ENV_KEYS` (which
+GPU and model cache): every loader, shell and interpreter hook is refused, and
+so is where the trainer checkout lives
+(:data:`~argus_forge.models.TRAINER_SCRIPT_ENV_KEYS`), which only the running
+process's own environment says. The child inherits the server's environment less
 the suite's own secrets (:data:`SECRET_ENV_KEYS`). This is defence-in-depth, not
 a sandbox.
 
@@ -47,7 +49,15 @@ from argus_cortex.hashing import sha256_file
 from argus_forge import gpu
 from argus_forge.emitters import LORA_LOCATORS, TRAINER_INFO
 from argus_forge.manifest import FORGE_DIR_NAME, resolve_export_dir
-from argus_forge.models import API_TOKEN_ENV, RUN_ENV_KEYS, ForgeError, RunArtifact, RunEvent, RunRequest
+from argus_forge.models import (
+    API_TOKEN_ENV,
+    RUN_ENV_KEYS,
+    TRAINER_SCRIPT_ENV_KEYS,
+    ForgeError,
+    RunArtifact,
+    RunEvent,
+    RunRequest,
+)
 
 logger = structlog.get_logger()
 
@@ -105,9 +115,10 @@ def prepare_run(req: RunRequest) -> tuple[list[str], str]:
         raise ForgeError(f"trainer {req.trainer!r} has no launcher to run (runnable: {', '.join(RUNNABLE_TRAINERS)})")
     refused = sorted(k for k in req.env if k not in RUN_ENV_KEYS)
     if refused:
-        raise ForgeError(
-            f"env may not set {', '.join(refused)}: a run's env may set only {', '.join(sorted(RUN_ENV_KEYS))}"
-        )
+        message = f"env may not set {', '.join(refused)}: a run's env may set only {', '.join(sorted(RUN_ENV_KEYS))}"
+        if own := [k for k in refused if k in TRAINER_SCRIPT_ENV_KEYS]:
+            message += f"; set {', '.join(own)} in forge's own environment"
+        raise ForgeError(message)
     export_dir = resolve_export_dir(req.export_dir)
     script = export_dir / FORGE_DIR_NAME / req.trainer / entrypoint
     if not script.is_file():

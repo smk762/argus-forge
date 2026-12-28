@@ -760,10 +760,8 @@
           "propertyNames": {
             "enum": [
               "CUDA_VISIBLE_DEVICES",
-              "DIFFUSERS_SCRIPT",
               "HF_HOME",
-              "HF_HUB_OFFLINE",
-              "SD_SCRIPTS_DIR"
+              "HF_HUB_OFFLINE"
             ]
           },
           "title": "Env",

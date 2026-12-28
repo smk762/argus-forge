@@ -152,7 +152,7 @@ def test_prepare_run_rejects_exec_hijacking_env(tmp_path: Path, key: str) -> Non
 
 def test_prepare_run_accepts_the_allowlisted_env(tmp_path: Path) -> None:
     export = forge_stub(tmp_path, "kohya", "echo hi\n")
-    env = {"SD_SCRIPTS_DIR": "/opt/sd-scripts", "CUDA_VISIBLE_DEVICES": "0", "HF_HOME": "/cache"}
+    env = {"HF_HUB_OFFLINE": "1", "CUDA_VISIBLE_DEVICES": "0", "HF_HOME": "/cache"}
     prepare_run(RunRequest(export_dir=str(export), trainer="kohya", env=env))
 
 

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `POST /run` no longer takes `SD_SCRIPTS_DIR` or `DIFFUSERS_SCRIPT` in `env`: they name the code `train.sh` executes,
+  so a caller could run a script of its choice. Either is a 400 now, and gone from the wire schema; set them in the
+  server's own environment (the train image presets `SD_SCRIPTS_DIR`). `argus-forge run --env` still accepts both.
+
 ### Fixed
 
 - With `ARGUS_FORGE_MAX_ACTIVE_RUNS` above 1, a second `POST /run` for an export and trainer that already has an active

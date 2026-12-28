@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import shutil
 import subprocess
@@ -319,6 +320,48 @@ async def test_the_drain_stops_at_its_byte_cap_however_slow_the_consumer(monkeyp
     assert [c async for c in runner._iter_chunks(stream, lambda: True)] == [b"xxxx", b"xxxx"]
 
 
+def _open_pipes() -> set[str]:
+    """The pipes this process holds an end of."""
+    held = set()
+    for fd in Path("/proc/self/fd").iterdir():
+        with contextlib.suppress(OSError):
+            held.add(os.readlink(fd))
+    return {target for target in held if target.startswith("pipe:")}
+
+
+@pytest.mark.skipif(shutil.which("setsid") is None, reason="needs setsid")
+async def test_our_end_of_the_pipe_is_closed_through_public_asyncio_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A setsid process keeps the pipe open past the run; dropping our end must not need Process internals."""
+    from argus_forge import runner
+
+    procs: list[asyncio.subprocess.Process] = []
+    spawn = asyncio.create_subprocess_exec
+
+    class PublicProcess:
+        """asyncio's Process, without its private attributes."""
+
+        def __init__(self, proc: asyncio.subprocess.Process) -> None:
+            procs.append(proc)  # kept alive, so nothing is closed by garbage collection
+
+        def __getattr__(self, name: str) -> object:
+            if name.startswith("_"):
+                raise AttributeError(name)
+            return getattr(procs[-1], name)
+
+    async def public_only(*args: str, **kwargs: object) -> PublicProcess:
+        return PublicProcess(await spawn(*args, **kwargs))
+
+    monkeypatch.setattr(runner.asyncio, "create_subprocess_exec", public_only)
+    before = _open_pipes()
+    command = ["bash", "-c", "setsid sleep 5 & echo done"]
+    events = [e async for e in runner._run_process(command, str(tmp_path), {"PATH": os.environ["PATH"]}, "r1")]
+    assert [e.message for e in events if e.type == "log"] == ["done"] and events[-1].returncode == 0
+    await asyncio.sleep(0)  # a transport closes its file on the next loop turn
+    assert _open_pipes() == before
+
+
 async def test_a_second_cancel_still_closes_our_end_of_the_pipe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -333,6 +376,7 @@ async def test_a_second_cancel_still_closes_our_end_of_the_pipe(
 
     monkeypatch.setattr(runner.asyncio, "create_subprocess_exec", recording)
     ready = asyncio.Event()
+    before = _open_pipes()
 
     async def consume() -> None:
         command = ["bash", "-c", "trap '' TERM; echo ready; sleep 30"]
@@ -346,6 +390,5 @@ async def test_a_second_cancel_still_closes_our_end_of_the_pipe(
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, timeout=10)
-    transport = procs[0]._transport  # type: ignore[attr-defined]
-    assert transport.is_closing()
     await asyncio.wait_for(procs[0].wait(), timeout=10)
+    assert _open_pipes() == before

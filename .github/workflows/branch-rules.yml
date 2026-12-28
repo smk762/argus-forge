@@ -1,0 +1,19 @@
+name: Branch rules
+
+# CLAUDE.md "Branches": dev is the base of every PR, only the release PR from dev targets main, and main is
+# never ahead of dev but for a release's merge commit. The checks are argus-ci's; same caller shape as suite.yml.
+
+on:
+  pull_request:
+    # edited: a PR retargeted onto main is checked again
+    types: [opened, synchronize, reopened, edited]
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+jobs:
+  branch-rules:
+    uses: smk762/argus-ci/.github/workflows/branch-rules.yml@0c81df89e7b32c9f5f852e0219a509ff81d7998f # v1.6.0

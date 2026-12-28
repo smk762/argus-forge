@@ -6,13 +6,19 @@ on:
   pull_request:
     branches: [dev, main]
 
+permissions:
+  contents: read
+
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A PR's superseded run is cancelled. A push to dev or main gets a group per ref and commit, so it runs to
+  # completion (GitHub drops a queued run that shares a group even when cancel-in-progress is false), and a release
+  # that fast-forwards main to dev's commit doesn't queue behind dev's run.
+  group: ci-${{ github.ref }}-${{ github.event_name != 'pull_request' && github.sha || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   ci:
-    uses: smk762/argus-ci/.github/workflows/python-ci.yml@02cc7ae59c58c1136a4e460f4baca9957fd49ff2 # v1.4.0
+    uses: smk762/argus-ci/.github/workflows/python-ci.yml@0c81df89e7b32c9f5f852e0219a509ff81d7998f # v1.6.0
     with:
       python-versions: '["3.12", "3.13"]'
       ruff-version: "0.15.16"
@@ -22,4 +28,4 @@ jobs:
   suite-rules:
     # argus-ci suite rules: lint rules that each eliminate a finding class. New violations fail;
     # existing ones are in .suite-rules-baseline.json, which may only shrink.
-    uses: smk762/argus-ci/.github/workflows/suite-rules.yml@02cc7ae59c58c1136a4e460f4baca9957fd49ff2 # v1.4.0
+    uses: smk762/argus-ci/.github/workflows/suite-rules.yml@0c81df89e7b32c9f5f852e0219a509ff81d7998f # v1.6.0

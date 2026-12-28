@@ -142,6 +142,16 @@ def test_schema_write_and_check(tmp_path: Path) -> None:
     schema = json.loads(out.read_text())
     assert schema["title"] == "argus-forge wire contract"
     assert "ForgeResult" in schema["$defs"]
+    env = schema["$defs"]["RunRequest"]["properties"]["env"]
+    assert set(env["propertyNames"]["enum"]) == {
+        "CUDA_VISIBLE_DEVICES",
+        "DIFFUSERS_SCRIPT",
+        "HF_HOME",
+        "HF_HUB_OFFLINE",
+        "SD_SCRIPTS_DIR",
+    }
+    profile = schema["$defs"]["TargetProfile"]
+    assert profile["then"]["properties"]["target_backend"]["default"] is None
     assert runner.invoke(app, ["schema", "--output", str(out), "--check"]).exit_code == 0
     out.write_text("{}")
     assert runner.invoke(app, ["schema", "--output", str(out), "--check"]).exit_code == 1

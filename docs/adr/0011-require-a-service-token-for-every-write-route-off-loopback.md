@@ -69,8 +69,10 @@ default; write routes need a service token off loopback"): `server.DEFAULT_BIND`
 
 ## Consequences
 
-- Good: an armed `/run` in a compose deployment is no longer open to every container on the network, and a LAN bind
-  is closed until the operator sets a token.
+- Good: an armed `/run` in a compose deployment is no longer open to every container on the network, and LAN writes
+  are closed until the operator sets a token. Reads (`GET`, `HEAD`, `OPTIONS`) stay open on a LAN bind with no token:
+  `GET /runs`, `GET /run/{id}`, `GET /run/{id}/lora`, `GET /run/{id}/stream` and `GET /trainers` can be read by anyone
+  who can reach the port. That is the cortex read-list, recorded here rather than implied by "LAN bind is closed".
 - Good: forge's token code is cortex's, so the read list, the fail-closed default and the token-on-loopback rule
   match lens and every later service.
 - Bad (**breaking**): every compose or image deployment refuses `/inspect`, `/config` and `/run` with `503` until

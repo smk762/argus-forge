@@ -34,7 +34,7 @@ import shutil
 import signal
 import tempfile
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -198,7 +198,6 @@ def snapshot_run_config(req: RunRequest, dest: Path) -> RunLaunch:
     for rel in files:
         src = _under(export_dir, rel)
         _require_config_file(src, export_dir)
-        hashes[rel] = sha256_file(src)
     for name in copies:
         src = _under(src_out, name)
         target = _under(dest, name)
@@ -207,11 +206,12 @@ def snapshot_run_config(req: RunRequest, dest: Path) -> RunLaunch:
             target.chmod(target.stat().st_mode | 0o111)
     if req.trainer == "kohya":
         _retarget_kohya_launcher(dest / "train.sh", src_out, dest)
-        hashes["forge/kohya/train.sh"] = sha256_file(dest / "train.sh")
-        hashes["forge/kohya/config.toml"] = sha256_file(dest / "config.toml")
-        hashes["forge/kohya/dataset.toml"] = sha256_file(dest / "dataset.toml")
-    elif req.trainer == "diffusers":
-        hashes["forge/diffusers/train.sh"] = sha256_file(dest / "train.sh")
+    for rel in files:
+        copied_name = Path(rel).name
+        snapshot = dest / copied_name
+        # Copied files are hashed from the snapshot the trainer reads; files left
+        # in place (diffusers metadata.jsonl) are hashed at the export path.
+        hashes[rel] = sha256_file(snapshot if copied_name in copies else _under(export_dir, rel))
     _, cwd = prepare_run(req)
     return RunLaunch(command=["bash", str(dest / "train.sh")], cwd=cwd, config_sha256=hashes, config_dir=dest)
 
@@ -252,7 +252,53 @@ def lora_artifact(req: RunRequest, *, config_dir: Path | None = None) -> RunArti
     return RunArtifact(path=str(path), export_path=export_path, sha256=digest.hexdigest(), size_bytes=size)
 
 
-async def _iter_output_lines(stream: asyncio.StreamReader) -> AsyncIterator[str]:
+# How long output is still read once the trainer's launcher has exited but something it
+# started keeps the pipe open: until it is quiet for the first, and never past the second or the byte cap. Time the
+# consumer holds a chunk doesn't count towards either, so a paused reader doesn't lose the end of the output.
+_EXIT_QUIET_S = 1.0
+_EXIT_DRAIN_S = 10.0
+_EXIT_DRAIN_BYTES = 16 << 20
+_EXIT_POLL_S = 0.1
+
+
+async def _iter_chunks(stream: asyncio.StreamReader, exited: Callable[[], bool]) -> AsyncIterator[bytes]:
+    """Chunks of *stream* until EOF, or until a while after *exited* turns true.
+
+    A background process that inherited the pipe keeps EOF from ever arriving, so
+    the launcher's exit has to end the read, or the run never does.
+    """
+    loop = asyncio.get_running_loop()
+    deadline: float | None = None
+    quiet = 0.0
+    drained = 0  # bytes read since the exit; bounds a fast writer behind a slow consumer
+    while True:
+        if deadline is None and exited():
+            deadline = loop.time() + _EXIT_DRAIN_S
+        if deadline is not None and (loop.time() >= deadline or drained >= _EXIT_DRAIN_BYTES):
+            break
+        try:
+            chunk = await asyncio.wait_for(stream.read(_READ_CHUNK), _EXIT_POLL_S)
+        except TimeoutError:
+            if deadline is not None:
+                quiet += _EXIT_POLL_S
+                if quiet >= _EXIT_QUIET_S:
+                    break
+            continue
+        if not chunk:
+            return
+        quiet = 0.0
+        if deadline is not None:
+            drained += len(chunk)
+        held_from = loop.time()
+        yield chunk
+        if deadline is not None:
+            deadline += loop.time() - held_from
+    logger.warning("run_output_left_open")
+
+
+async def _iter_output_lines(
+    stream: asyncio.StreamReader, exited: Callable[[], bool] = lambda: False
+) -> AsyncIterator[str]:
     """Yield output split on newline OR carriage return, reading in chunks.
 
     Chunked (not readline) so no line-length limit applies and ``\\r`` progress
@@ -260,14 +306,11 @@ async def _iter_output_lines(stream: asyncio.StreamReader) -> AsyncIterator[str]
     inside a UTF-8 multibyte sequence, so splitting on them at the byte level is
     safe. A forced cut (see ``_MAX_SEGMENT``) is moved back to a character
     boundary so it cannot split a multibyte sequence. Empty segments (a bare ``\\r\\n`` boundary, trailing separators) are
-    skipped. The whole stream is always drained to EOF — the reader never stops
-    early, so the child can't wedge on a full pipe.
+    skipped. The stream is drained to EOF, so the child can't wedge on a full pipe;
+    only once *exited* is true may it stop short (see :func:`_iter_chunks`).
     """
     buf = bytearray()
-    while True:
-        chunk = await stream.read(_READ_CHUNK)
-        if not chunk:
-            break
+    async for chunk in _iter_chunks(stream, exited):
         buf.extend(chunk)
         while True:
             idx = _first_separator(buf)
@@ -462,10 +505,18 @@ async def _run_process(command: list[str], cwd: str, env: dict[str, str], run_id
 
     try:
         assert proc.stdout is not None
-        async for line in _iter_output_lines(proc.stdout):
+        async for line in _iter_output_lines(proc.stdout, lambda: proc.returncode is not None):
             yield RunEvent(run_id=run_id, type="log", message=line)
-        returncode = await proc.wait()
+        # wait() also waits for the pipe to close, so it is only used when the exit isn't known yet.
+        returncode = proc.returncode if proc.returncode is not None else await proc.wait()
         logger.info("run_done", run_id=run_id, returncode=returncode)
         yield RunEvent(run_id=run_id, type="exit", returncode=returncode)
     finally:
-        await _terminate(proc)
+        try:
+            await _terminate(proc)
+        finally:
+            # A process that left the group (setsid) may still hold the pipe: drop our end of it, even if a second
+            # cancellation cut the grace short (close() kills a child that hasn't been reaped yet).
+            transport = getattr(proc, "_transport", None)
+            if transport is not None:
+                transport.close()

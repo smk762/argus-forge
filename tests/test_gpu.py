@@ -322,7 +322,9 @@ def test_the_server_registers_at_startup_and_signs_off_at_shutdown(
             assert time.monotonic() < deadline, "never registered"
             time.sleep(0.01)
         assert client.get("/health").status_code == 200
-    assert broker.calls[-1] == ("DELETE", f"/tenants/{gpu.TENANT}")
+    assert ("DELETE", f"/tenants/{gpu.TENANT}") in broker.calls
+    tenant_lifecycle = [call for call in broker.calls if call[1].startswith("/tenants")]
+    assert tenant_lifecycle[-1] == ("DELETE", f"/tenants/{gpu.TENANT}")
     assert broker.manifests[0]["tenant"] == gpu.TENANT
     assert [k["kind"] for k in broker.manifests[0]["kinds"]] == [gpu.LEASE_KIND_TRAIN]
 

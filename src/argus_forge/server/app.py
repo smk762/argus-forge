@@ -280,10 +280,12 @@ def _suite_file_readonly_unparsed() -> bool:
         text = path.read_text(encoding="utf-8-sig")
     except (OSError, ValueError):  # SettingsRefused and UnicodeDecodeError are ValueErrors
         return False
-    lines = text.splitlines()
+    # Number lines as parse_env does (read_text already made every line ending "\n"). splitlines() also breaks on
+    # form feeds and Unicode separators, which would look up the wrong line and miss the flag.
+    lines = text.split("\n")
     _, bad = suite_settings.parse_env(text)
     named = re.compile(rf"\s*(?:export\s+)?{READONLY_ENV}\s*=")
-    return any(named.match(lines[n - 1]) for n in bad)
+    return any(0 < n <= len(lines) and named.match(lines[n - 1]) for n in bad)
 
 
 DEFAULT_MAX_ACTIVE_RUNS = 1
@@ -607,22 +609,22 @@ def create_app(
             # Before the containment check, so nothing on disk is probed.
             raise HTTPException(status_code=403, detail=CONFIG_WRITE_DISABLED_DETAIL)
 
-        def work() -> ForgeResult:
+        def work(fenced: str | None = None) -> ForgeResult:
             # Rewrite to the containment-checked path, so everything downstream
             # (emitters, caption collection, the forge/ tree) inherits the
             # fence. caption_source_root fences the *other* untrusted path a
             # request reaches: the manifest's abs_path caption sources. It is a
             # server-side argument, never a request field, so no caller can widen
             # its own fence.
-            fenced = _fenced(req.export_dir)
+            fenced = fenced or str(_fenced(req.export_dir))
             return forge_config(
-                req.model_copy(update={"export_dir": str(fenced)}),
+                req.model_copy(update={"export_dir": fenced}),
                 caption_source_root=str(resolved_root),
             )
 
-        async def write() -> ForgeResult:
+        async def write(fenced: str | None = None) -> ForgeResult:
             try:
-                return await asyncio.to_thread(work)
+                return await asyncio.to_thread(work, fenced)
             except ForgeError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             except HTTPException:
@@ -640,11 +642,9 @@ def create_app(
         # trainer keeps reading. Hold the same lock as POST /run so a write
         # cannot land between a run's snapshot and its start.
         async with admission:
-            try:
-                fenced = str(_fenced(req.export_dir))
-            except HTTPException:
-                raise
-            holder = registry.active_run_for_export(fenced)
+            # Off the loop (the root may be a slow mount), and once: the run check and the write use one result.
+            fenced = str(await asyncio.to_thread(_fenced, req.export_dir))
+            holder = await asyncio.to_thread(registry.active_run_for_export, fenced)
             if holder is not None:
                 raise HTTPException(
                     status_code=409,
@@ -653,7 +653,7 @@ def create_app(
                         "wait for it to finish before rewriting its config"
                     ),
                 )
-            return await write()
+            return await write(fenced)
 
     RUN_RESPONSES = {
         **TRAINING_DISABLED,

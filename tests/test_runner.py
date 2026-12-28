@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -272,3 +273,79 @@ async def test_forced_cut_never_splits_a_multibyte_character(monkeypatch: pytest
     assert len(segments) > 1
     assert "�" not in "".join(segments)
     assert "".join(segments) == text
+
+
+@pytest.mark.parametrize(
+    "background",
+    [
+        "sleep 30 &",  # quiet, in the run's process group
+        "(while true; do echo tick; sleep 0.2; done) &",  # still writing
+        pytest.param(
+            "setsid sleep 15 &",  # left the group, so killing the group does not close the pipe
+            marks=pytest.mark.skipif(shutil.which("setsid") is None, reason="needs setsid"),
+        ),
+    ],
+)
+async def test_a_run_ends_when_the_launcher_exits_even_if_something_holds_its_output(
+    tmp_path: Path, background: str
+) -> None:
+    export = forge_stub(tmp_path, "kohya", f"{background}\necho done\nexit 3\n")
+    events = await asyncio.wait_for(_collect(RunRequest(export_dir=str(export), trainer="kohya")), timeout=14)
+    assert "done" in [e.message for e in events if e.type == "log"]
+    assert events[-1].type == "exit" and events[-1].returncode == 3
+
+
+async def test_time_the_consumer_holds_output_does_not_count_against_the_drain(monkeypatch: pytest.MonkeyPatch) -> None:
+    from argus_forge import runner
+
+    monkeypatch.setattr(runner, "_EXIT_DRAIN_S", 0.3)
+    monkeypatch.setattr(runner, "_READ_CHUNK", 4)
+    stream = asyncio.StreamReader()
+    stream.feed_data(b"abcdefghijkl")  # no EOF: something still holds the pipe
+    chunks = []
+    async for chunk in runner._iter_chunks(stream, lambda: True):
+        chunks.append(chunk)
+        await asyncio.sleep(0.4)  # a paused pager, longer than the whole drain window
+    assert b"".join(chunks) == b"abcdefghijkl"
+
+
+async def test_the_drain_stops_at_its_byte_cap_however_slow_the_consumer(monkeypatch: pytest.MonkeyPatch) -> None:
+    from argus_forge import runner
+
+    monkeypatch.setattr(runner, "_EXIT_DRAIN_BYTES", 8)
+    monkeypatch.setattr(runner, "_READ_CHUNK", 4)
+    stream = asyncio.StreamReader()
+    stream.feed_data(b"x" * 400)  # stands in for a writer that never pauses
+    assert [c async for c in runner._iter_chunks(stream, lambda: True)] == [b"xxxx", b"xxxx"]
+
+
+async def test_a_second_cancel_still_closes_our_end_of_the_pipe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from argus_forge import runner
+
+    procs: list[asyncio.subprocess.Process] = []
+    spawn = asyncio.create_subprocess_exec
+
+    async def recording(*args: str, **kwargs: object) -> asyncio.subprocess.Process:
+        procs.append(await spawn(*args, **kwargs))
+        return procs[-1]
+
+    monkeypatch.setattr(runner.asyncio, "create_subprocess_exec", recording)
+    ready = asyncio.Event()
+
+    async def consume() -> None:
+        command = ["bash", "-c", "trap '' TERM; echo ready; sleep 30"]
+        async for _ in runner._run_process(command, str(tmp_path), {"PATH": os.environ["PATH"]}, "r1"):
+            ready.set()
+
+    task = asyncio.create_task(consume())
+    await asyncio.wait_for(ready.wait(), timeout=10)
+    task.cancel()
+    await asyncio.sleep(0.2)  # inside the SIGTERM grace
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=10)
+    transport = procs[0]._transport  # type: ignore[attr-defined]
+    assert transport.is_closing()
+    await asyncio.wait_for(procs[0].wait(), timeout=10)

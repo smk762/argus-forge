@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import stat
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -265,3 +267,27 @@ def test_cors_exposes_the_replay_header(tmp_path: Path) -> None:
     with TestClient(create_app(host="127.0.0.1", cors=True, export_root=str(tmp_path))) as client:
         resp = client.get("/health", headers={"Origin": "http://localhost:3000"})
         assert "idempotent-replayed" in resp.headers["access-control-expose-headers"].lower()
+
+
+def test_a_key_record_is_fsynced_before_its_rename_and_the_rename_after(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else a crash can lose the record, and the retry then starts a second run."""
+    calls: list[str] = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(fd: int) -> None:
+        calls.append("fsync-dir" if stat.S_ISDIR(os.fstat(fd).st_mode) else "fsync-file")
+        real_fsync(fd)
+
+    def replace(src: object, dst: object) -> None:
+        calls.append("replace")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
+    store = IdempotencyStore(tmp_path)
+    record = store.new_record(key_hash("k"), "a" * 32, "f" * 64)
+    store.save(record)
+    assert calls == ["fsync-file", "replace", "fsync-dir"]
+    assert IdempotencyStore(tmp_path).get(key_hash("k")) == record

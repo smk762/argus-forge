@@ -20,6 +20,7 @@ Example tests cover the known paths one by one; this checks that no order of the
 from __future__ import annotations
 
 import asyncio
+import inspect
 import shutil
 import tempfile
 import threading
@@ -508,10 +509,22 @@ class RunsModel(RuleBasedStateMachine):
                 assert view.got[0] == 0 and view.got == sorted(set(view.got))
 
 
+def test_runs_model_does_not_leave_its_base_directory_set() -> None:
+    source = inspect.getsource(test_no_sequence_of_run_events_breaks_the_registry)
+    assert "finally:" in source and "RunsModel.base" in source
+
+
 def test_no_sequence_of_run_events_breaks_the_registry(tmp_path: Path) -> None:
+    previous = getattr(RunsModel, "base", None)
     RunsModel.base = tmp_path
     # An example is cheap (no process, no HTTP), and a rare interleaving needs many: 300, or 1500 under `deep`.
     examples = max(300, settings.default.max_examples // 2)
-    run_state_machine_as_test(
-        RunsModel, settings=settings(max_examples=examples, stateful_step_count=30, deadline=None)
-    )
+    try:
+        run_state_machine_as_test(
+            RunsModel, settings=settings(max_examples=examples, stateful_step_count=30, deadline=None)
+        )
+    finally:
+        if previous is None:
+            del RunsModel.base
+        else:
+            RunsModel.base = previous

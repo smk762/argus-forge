@@ -211,12 +211,16 @@ def test_an_active_run_survives_a_graceful_restart_as_cancelled_and_blocks_nothi
     state = str(tmp_path / "state")
     with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path), state_dir=state)) as client:
         run_id = client.post("/run", json=_body(export)).json()["run_id"]
+        running = client.get(f"/run/{run_id}").json()
+        assert running["status"] == "running"
     # Shutdown cancelled it, so it is saved terminal and the next server starts a run.
     with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path), state_dir=state)) as client:
         assert client.get(f"/run/{run_id}").json()["status"] == "cancelled"
         resp = client.post("/run", json=_body(export))
         assert resp.status_code == 202
-        client.post(f"/run/{resp.json()['run_id']}/cancel")
+        second = resp.json()["run_id"]
+        assert client.post(f"/run/{second}/cancel").status_code == 200
+        assert _wait(client, second)["status"] == "cancelled"
 
 
 def test_a_dry_run_is_exempt_both_ways(tmp_path: Path) -> None:
@@ -248,6 +252,7 @@ def test_max_active_runs_raises_the_limit(tmp_path: Path) -> None:
 
 
 def test_max_active_runs_comes_from_the_env_and_a_bad_value_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ARGUS_FORGE_MAX_ACTIVE_RUNS", raising=False)
     assert env_max_active_runs() == DEFAULT_MAX_ACTIVE_RUNS == 1
     monkeypatch.setenv("ARGUS_FORGE_MAX_ACTIVE_RUNS", "3")
     assert env_max_active_runs() == 3

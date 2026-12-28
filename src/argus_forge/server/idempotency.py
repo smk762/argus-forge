@@ -26,7 +26,7 @@ next keyed ``POST /run``, except one whose run is still active, which is kept
 for as long as the run lasts.
 
 Like :mod:`argus_forge.server.jobs`, this needs nothing from the ``server``
-extra: stdlib, structlog and pydantic only.
+extra: stdlib, structlog, pydantic and argus-cortex's base package only.
 """
 
 from __future__ import annotations
@@ -34,7 +34,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import os
 import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -43,6 +42,7 @@ from pathlib import Path
 
 import structlog
 from argus_cortex import utc_now
+from argus_cortex.fs import write_atomic
 from pydantic import BaseModel, ValidationError
 
 from argus_forge.declared import IDEMPOTENCY_RETENTION_S
@@ -202,15 +202,16 @@ class IdempotencyStore:
         return self.dir / f"{khash}.json"
 
     def save(self, record: IdempotencyRecord) -> None:
-        """Write *record* atomically; a failure is logged, not raised (the run has already started)."""
+        """Write *record* atomically and durably (fsynced, then the rename).
+
+        A failure is logged, not raised: the run has already started.
+        """
         if self.dir is None:
             return
         path = self._path(record.key_sha256)
-        tmp = path.with_name(f".{path.name}.tmp")
         try:
             self.dir.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(record.model_dump_json(), encoding="utf-8")
-            os.replace(tmp, path)
+            write_atomic(path, record.model_dump_json())
         except OSError as exc:
             logger.error("idempotency_record_save_failed", run_id=record.run_id, error=repr(exc))
 

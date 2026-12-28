@@ -27,7 +27,8 @@ def _instructions(text: str) -> list[tuple[str, str]]:
         line = raw.strip()
         if not pending and (not line or line.startswith("#")):
             continue
-        if pending and line.startswith("#"):  # a comment inside a continuation is skipped, not joined
+        # A comment or blank line inside a continuation is skipped: it neither joins nor ends it.
+        if pending and (not line or line.startswith("#")):
             continue
         if line.endswith("\\"):
             pending += line[:-1] + " "
@@ -164,3 +165,9 @@ def test_the_image_listens_on_every_interface_inside_the_container() -> None:
     """serve defaults to loopback, which inside a container no published port can reach."""
     (cmd,) = [args for word, args in _instructions(_dockerfile()) if word == "CMD"]
     assert '"--host", "0.0.0.0"' in cmd
+
+
+def test_a_blank_line_or_comment_does_not_end_a_continuation() -> None:
+    text = "RUN one \\\n\n    # why\n    && two\nUSER forge\n"
+    words = [(word, args.split()) for word, args in _instructions(text)]
+    assert words == [("RUN", ["one", "&&", "two"]), ("USER", ["forge"])]

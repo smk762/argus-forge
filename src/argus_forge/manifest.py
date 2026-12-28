@@ -14,6 +14,7 @@ import os
 from pathlib import Path, PurePath, PurePosixPath
 
 import structlog
+from argus_cortex.fs import is_within
 from pydantic import ValidationError
 
 from argus_forge.heuristics import dataset_size_status, suggest_training_params
@@ -127,6 +128,18 @@ def caption_path(image: Path) -> Path:
     return image.with_suffix(CAPTION_EXT)
 
 
+def _under_export(export_dir: Path, rel: str) -> Path | None:
+    """*rel* joined under *export_dir*, or None if the file's directory is outside the export.
+
+    The directory is what's checked, with symlinks followed, because that is where a caption
+    sidecar is written. The file itself may be a link out of the export: curator's symlink-mode
+    exports are made of those, so ``safe_join``, which follows it, would drop every row. The
+    path keeps its spelling (see :func:`resolve_export_dir`).
+    """
+    path = export_dir / rel
+    return path if is_within(export_dir, path.parent) else None
+
+
 def exported_location(export_dir: Path, row: ManifestRow) -> Path | None:
     """Where *row*'s image landed inside the export dir, or None if absent.
 
@@ -147,15 +160,15 @@ def exported_location(export_dir: Path, row: ManifestRow) -> Path | None:
     if manifest_major(row.manifest_version) in MAJORS_REQUIRING_EXPORTED_PATH:
         if row.exported_path is None:  # unreachable: guaranteed by ManifestRow validation
             return None
-        exported = export_dir / row.exported_path
-        if exported.is_file() and _is_dataset_member(PurePosixPath(row.exported_path)):
+        exported = _under_export(export_dir, row.exported_path)
+        if exported is not None and exported.is_file() and _is_dataset_member(PurePosixPath(row.exported_path)):
             return exported
         return None
-    preserved = export_dir / row.rel_path
-    if preserved.is_file():
+    preserved = _under_export(export_dir, row.rel_path)
+    if preserved is not None and preserved.is_file():
         return preserved
-    flattened = export_dir / Path(row.rel_path).name
-    if flattened.is_file():
+    flattened = _under_export(export_dir, Path(row.rel_path).name)
+    if flattened is not None and flattened.is_file():
         return flattened
     return None
 

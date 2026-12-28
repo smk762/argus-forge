@@ -17,6 +17,12 @@ def test_slugify() -> None:
     assert slugify("--") == "dataset"
 
 
+@pytest.mark.parametrize("name", ["../escape", "a/b", "a\\b", ".", "..", ""])
+def test_output_name_refuses_a_path(name: str) -> None:
+    with pytest.raises(Exception, match="output_name"):
+        ForgeRequest(export_dir="/data/exp", trainer="kohya", output_name=name)
+
+
 def test_kohya_emits_valid_toml(export_factory: ExportFactory) -> None:
     export = export_factory(n=27, captions=27)
     result = forge_config(ForgeRequest(export_dir=str(export), trainer="kohya"))
@@ -312,21 +318,19 @@ def test_duplicate_manifest_rows_are_not_a_collision(tmp_path: Path) -> None:
 
 
 def test_collision_outside_export_dir_warns_instead_of_crashing(tmp_path: Path) -> None:
-    """Absolute rel_paths escape the export dir; the warning must not ValueError."""
+    """Absolute rel_paths are refused: they would join outside the export dir."""
     export = tmp_path / "esc"
     export.mkdir()
     (export / "a.png").write_bytes(PNG_1PX)
     outside = tmp_path / "outside.png"
     outside.write_bytes(PNG_1PX)
-    # Two distinct rel_path spellings (Path collapses the doubled slash) that
-    # both resolve to the same file *outside* the export dir.
     rows = [
         {"manifest_version": "1.0", "rel_path": str(outside), "abs_path": str(outside)},
         {"manifest_version": "1.0", "rel_path": f"{tmp_path}//outside.png", "abs_path": str(outside)},
     ]
     (export / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
-    result = forge_config(ForgeRequest(export_dir=str(export), trainer="kohya", dry_run=True))
-    assert any("collision" in w and str(outside) in w for w in result.warnings)
+    with pytest.raises(ForgeError, match="relative path inside the export root"):
+        forge_config(ForgeRequest(export_dir=str(export), trainer="kohya", dry_run=True))
 
 
 def test_collision_warning_flags_preexisting_sidecar(tmp_path: Path) -> None:

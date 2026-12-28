@@ -128,7 +128,7 @@ not_toml = st.one_of(
 def _same(got: object, want: object) -> bool:
     """Equal in type and value: ``True`` is not ``1``, ``-0.0`` is not ``0.0``, a NaN matches a NaN."""
     if isinstance(want, list | tuple):
-        return isinstance(got, list) and len(got) == len(want) and all(map(_same, got, want))
+        return type(got) is type(want) and len(got) == len(want) and all(map(_same, got, want))
     if type(got) is not type(want):
         return False
     if isinstance(want, float):
@@ -136,6 +136,13 @@ def _same(got: object, want: object) -> bool:
             return math.isnan(got)
         return got == want and math.copysign(1.0, got) == math.copysign(1.0, want)
     return got == want
+
+
+def test_same_requires_matching_sequence_types() -> None:
+    assert _same((1, 2), (1, 2))
+    assert _same([1, 2], [1, 2])
+    assert not _same([1, 2], (1, 2))
+    assert not _same((1, 2), [1, 2])
 
 
 @given(toml_values)
@@ -146,7 +153,9 @@ def _same(got: object, want: object) -> bool:
 @example(float("-inf"))
 @example([True, 1, 1.0, "1"])
 def test_a_toml_value_reads_back_as_what_was_written(value: object) -> None:
-    assert _same(tomllib.loads(f"k = {toml_value(value)}")["k"], value)
+    # TOML has arrays, not tuples: a tuple is written as an array and read back as a list.
+    want = list(value) if isinstance(value, tuple) else value
+    assert _same(tomllib.loads(f"k = {toml_value(value)}")["k"], want)
 
 
 @given(st.text(st.characters(), max_size=60))
@@ -180,7 +189,7 @@ def test_toml_lines_read_back_as_the_pairs_written(pairs: dict[str, object], in_
     parsed = tomllib.loads(text)
     got = parsed.get("section", {}) if in_table else parsed
     assert got.keys() == pairs.keys()
-    assert all(_same(got[key], value) for key, value in pairs.items())
+    assert all(_same(got[key], list(value) if isinstance(value, tuple) else value) for key, value in pairs.items())
 
 
 # ── path maps ───────────────────────────────────────────────────────────────

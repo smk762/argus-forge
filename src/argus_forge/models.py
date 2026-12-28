@@ -13,6 +13,7 @@ literals every suite stage uses, no local copy to drift.
 
 from __future__ import annotations
 
+import re
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Literal
 
@@ -25,7 +26,7 @@ from argus_cortex.taxonomy import (  # noqa: F401
     TargetProfile,
     TargetStyle,
 )
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from argus_forge.declared import (
     API_TOKEN,
@@ -186,6 +187,7 @@ class ManifestRow(BaseModel):
         ``..``) — it is joined onto the export dir and caption sidecars are
         written beside the result.
         """
+        check_inside_export_root("rel_path", self.rel_path)
         if self.exported_path is not None:
             check_inside_export_root("exported_path", self.exported_path)
         elif manifest_major(self.manifest_version) in MAJORS_REQUIRING_EXPORTED_PATH:
@@ -267,6 +269,7 @@ class SpeechManifestRow(BaseModel):
         Curator writes ``<stem>.txt`` beside the exported clip; a transcript
         elsewhere, or under another stem, would pair text with the wrong audio.
         """
+        check_inside_export_root("rel_path", self.rel_path)
         check_inside_export_root("exported_path", self.exported_path)
         check_inside_export_root("transcript_path", self.transcript_path)
         clip, text = PurePosixPath(self.exported_path), PurePosixPath(self.transcript_path)
@@ -451,6 +454,14 @@ class ForgeRequest(BaseModel):
     # Render and return file contents without touching the filesystem.
     dry_run: bool = False
 
+    @field_validator("output_name")
+    @classmethod
+    def _safe_output_name(cls, value: str | None) -> str | None:
+        """A LoRA filename stem: no separators, no ``..``, so emitters cannot write outside ``output/``."""
+        if value is not None and (value in {".", ".."} or not _OUTPUT_NAME.fullmatch(value)):
+            raise ValueError("output_name must be a file name, not a path")
+        return value
+
 
 class GeneratedFile(BaseModel):
     """One rendered file. ``name`` is relative to the export dir; ``path`` is
@@ -487,6 +498,11 @@ RUN_ENV_KEYS: frozenset[str] = frozenset(
     {"SD_SCRIPTS_DIR", "DIFFUSERS_SCRIPT", "CUDA_VISIBLE_DEVICES", "HF_HOME", "HF_HUB_OFFLINE"}
 )
 
+# Filename stem for a forged LoRA. Path separators and ``..`` would let a caller
+# steer trainer writes (and OneTrainer's output_model_destination) outside output/.
+# Spaces and accents are fine: every emitter quotes the name.
+_OUTPUT_NAME = re.compile(r"[^/\\\x00-\x1f\x7f]+")
+
 
 class RunRequest(BaseModel):
     """POST /run — execute a forged trainer config by shelling out to its train.sh."""
@@ -497,7 +513,10 @@ class RunRequest(BaseModel):
     # lives, e.g. {"SD_SCRIPTS_DIR": "/home/you/kohya-ss/sd-scripts"} for kohya
     # or {"DIFFUSERS_SCRIPT": "/home/you/.../train_...py"} for diffusers.
     # Keys outside RUN_ENV_KEYS are refused.
-    env: dict[str, str] = Field(default_factory=dict)
+    env: dict[str, str] = Field(
+        default_factory=dict,
+        json_schema_extra={"propertyNames": {"enum": sorted(RUN_ENV_KEYS)}},
+    )
     # Resolve and report the command without executing it.
     dry_run: bool = False
 
@@ -655,15 +674,31 @@ WIRE_MODELS: tuple[type[BaseModel], ...] = (
 WIRE_TITLE = "argus-forge wire contract"
 
 
+def _speech_backend_schema(schema: dict) -> dict:
+    """JSON Schema cannot see TargetProfile's speech before-validator: a speech
+    profile that omits ``target_backend`` is ``None``, not the image default ``sdxl``.
+    """
+    profile = schema.get("$defs", {}).get("TargetProfile")
+    if not isinstance(profile, dict):
+        return schema
+    profile["if"] = {"properties": {"modality": {"const": "speech"}}, "required": ["modality"]}
+    profile["then"] = {"properties": {"target_backend": {"default": None}}}
+    profile["else"] = {"properties": {"target_backend": {"default": "sdxl"}}}
+    return schema
+
+
 def wire_schema() -> dict:
     """Combined JSON Schema for forge's wire contract (all WIRE_MODELS), via argus-cortex's suite-wide builder."""
     from argus_cortex.wire import wire_schema as build
 
-    return build(WIRE_MODELS, title=WIRE_TITLE)
+    return _speech_backend_schema(build(WIRE_MODELS, title=WIRE_TITLE))
 
 
 def render_wire_schema() -> str:
     """The committed ``schema/forge-wire.schema.json`` text, formatted by argus-cortex (``schema`` writes it)."""
+    import json
+
     from argus_cortex.wire import render_schema
 
-    return render_schema(WIRE_MODELS, title=WIRE_TITLE)
+    rendered = render_schema(WIRE_MODELS, title=WIRE_TITLE)
+    return json.dumps(_speech_backend_schema(json.loads(rendered)), indent=2, sort_keys=True) + "\n"

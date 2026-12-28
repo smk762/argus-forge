@@ -155,7 +155,10 @@ def test_cross_site_write_is_refused_with_the_token(monkeypatch: pytest.MonkeyPa
 def test_the_trainer_never_sees_the_token(monkeypatch: pytest.MonkeyPatch) -> None:
     """A trainer runs third-party code: it must not be able to call forge's own API."""
     monkeypatch.setenv(API_TOKEN_ENV, TOKEN)
-    assert API_TOKEN_ENV not in child_env(RunRequest(export_dir="/x", trainer="kohya"))
+    env = child_env(RunRequest(export_dir="/x", trainer="kohya"))
+    assert "PATH" in env  # a real environment, not an empty one that holds nothing at all
+    assert API_TOKEN_ENV not in env
+    assert not any(TOKEN in value for value in env.values())
 
 
 def _serve(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> tuple[dict, str]:

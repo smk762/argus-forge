@@ -21,6 +21,7 @@ from argus_forge.server import create_app
 from argus_forge.server.app import TRAINING_DISABLED_DETAIL
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "argus_forge"
+REPO = SRC.parent.parent
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 
 # Write-method routes that stay open in read-only mode, each with the reason it
@@ -34,6 +35,19 @@ READONLY_OPEN_WRITES: dict[str, str] = {
 
 def _write_routes(app) -> list[APIRoute]:
     return [r for r in app.routes if isinstance(r, APIRoute) and r.methods & UNSAFE]
+
+
+def test_adr_0011_records_that_lan_reads_stay_open() -> None:
+    text = (REPO / "docs/adr/0011-require-a-service-token-for-every-write-route-off-loopback.md").read_text(
+        encoding="utf-8"
+    )
+    assert "LAN writes" in text
+    assert "Reads" in text and "stay open" in text
+
+
+def test_release_publish_skips_an_already_uploaded_version() -> None:
+    text = (REPO / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    assert text.count("skip-existing: true") >= 2
 
 
 def test_every_write_route_is_refused_or_known_safe_under_readonly(tmp_path: Path) -> None:
@@ -98,12 +112,40 @@ GENERIC_METHOD_NAMES = {
 }
 
 # Forge classes that share a cortex name on purpose, with why they are not a copy.
+# They are exempt only in this one file, relative to the package.
+LENIENT_TWINS_FILE = Path("models.py")
+GENERATED_VERSION = Path("_version.py")  # written by hatch-vcs
 LENIENT_TWINS = {
     "PoseLabels": (
         "argus_cortex.pose_wire.PoseLabels is puppet's reply, with literal labels; forge's reads curator's "
         "manifest with plain strings, so a label a newer puppet adds cannot make a manifest unreadable (ADR-0009)"
     ),
 }
+
+
+def _cortex_clashes(src: Path, cortex: dict[str, str]) -> list[str]:
+    """Definitions under *src* that share a name with one in *cortex*; exemptions are tied to one file each."""
+    clashes = []
+    for path in sorted(src.rglob("*.py")):
+        if path.relative_to(src) == GENERATED_VERSION:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        methods = {id(n) for c in ast.walk(tree) if isinstance(c, ast.ClassDef) for n in c.body}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) and node.name in cortex:
+                if _delegates(node, cortex[node.name]):
+                    continue
+                if node.name in GENERIC_METHOD_NAMES and id(node) in methods:
+                    continue
+                if (
+                    node.name in LENIENT_TWINS
+                    and isinstance(node, ast.ClassDef)
+                    and path.relative_to(src) == LENIENT_TWINS_FILE
+                ):
+                    continue
+                rel = path.relative_to(src.parent)
+                clashes.append(f"{rel}:{node.lineno} {node.name} (cortex has {cortex[node.name]}.{node.name})")
+    return clashes
 
 
 def test_forge_does_not_reimplement_cortex() -> None:
@@ -119,23 +161,20 @@ def test_forge_does_not_reimplement_cortex() -> None:
     assert "WriteGuard" in cortex and "wire_schema" in cortex, "cortex scan is broken"
     assert set(GENERIC_METHOD_NAMES) <= set(cortex), "GENERIC_METHOD_NAMES names something cortex no longer has"
     assert set(LENIENT_TWINS) <= set(cortex), "LENIENT_TWINS names something cortex no longer has"
-    clashes = []
-    for path in sorted(SRC.rglob("*.py")):
-        if path.name == "_version.py":
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        methods = {id(n) for c in ast.walk(tree) if isinstance(c, ast.ClassDef) for n in c.body}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) and node.name in cortex:
-                if _delegates(node, cortex[node.name]):
-                    continue
-                if node.name in GENERIC_METHOD_NAMES and id(node) in methods:
-                    continue
-                if node.name in LENIENT_TWINS and isinstance(node, ast.ClassDef) and path.name == "models.py":
-                    continue
-                rel = path.relative_to(SRC.parent)
-                clashes.append(f"{rel}:{node.lineno} {node.name} (cortex has {cortex[node.name]}.{node.name})")
+    clashes = _cortex_clashes(SRC, cortex)
     assert not clashes, "forge re-implements argus-cortex:\n" + "\n".join(clashes)
+
+
+def test_cortex_exemptions_apply_to_one_file_not_to_every_file_of_that_name(tmp_path: Path) -> None:
+    src = tmp_path / "argus_forge"
+    (src / "sub").mkdir(parents=True)
+    for rel in ("models.py", "sub/models.py"):
+        (src / rel).write_text("class PoseLabels:\n    pass\n", encoding="utf-8")
+    for rel in ("_version.py", "sub/_version.py"):
+        (src / rel).write_text("class WriteGuard:\n    pass\n", encoding="utf-8")
+    cortex = {"PoseLabels": "argus_cortex.pose_wire", "WriteGuard": "argus_cortex.server"}
+    flagged = sorted(clash.split(":")[0] for clash in _cortex_clashes(src, cortex))
+    assert flagged == ["argus_forge/sub/_version.py", "argus_forge/sub/models.py"]
 
 
 # Imports that would mean forge measures or compares poses itself, or calls a service

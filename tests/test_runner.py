@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import os
 import shutil
 import subprocess
@@ -320,6 +321,24 @@ async def test_the_drain_stops_at_its_byte_cap_however_slow_the_consumer(monkeyp
     assert [c async for c in runner._iter_chunks(stream, lambda: True)] == [b"xxxx", b"xxxx"]
 
 
+async def test_running_out_of_descriptors_for_the_output_pipe_is_a_terminal_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from argus_forge import runner
+
+    def no_descriptors() -> tuple[int, int]:
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(runner.os, "pipe", no_descriptors)
+    export = forge_stub(tmp_path, "kohya", "echo hi\n")
+    events = await _collect(RunRequest(export_dir=str(export), trainer="kohya"))
+    assert [e.type for e in events] == ["start", "error"]
+    assert "Too many open files" in (events[-1].message or "")
+
+
+needs_proc = pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="needs /proc")
+
+
 def _open_pipes() -> set[str]:
     """The pipes this process holds an end of."""
     held = set()
@@ -329,6 +348,7 @@ def _open_pipes() -> set[str]:
     return {target for target in held if target.startswith("pipe:")}
 
 
+@needs_proc
 @pytest.mark.skipif(shutil.which("setsid") is None, reason="needs setsid")
 async def test_our_end_of_the_pipe_is_closed_through_public_asyncio_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -362,6 +382,7 @@ async def test_our_end_of_the_pipe_is_closed_through_public_asyncio_only(
     assert _open_pipes() == before
 
 
+@needs_proc
 async def test_a_second_cancel_still_closes_our_end_of_the_pipe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

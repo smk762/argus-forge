@@ -487,20 +487,32 @@ async def astream_run(
             shutil.rmtree(own_snapshot, ignore_errors=True)
 
 
+async def _open_output_pipe() -> tuple[asyncio.StreamReader, asyncio.ReadTransport, int]:
+    """A pipe for a child's output: its reader, the transport that closes our end, and the child's write end."""
+    read_fd, write_fd = os.pipe()
+    read_end = os.fdopen(read_fd, "rb", buffering=0)
+    output = asyncio.StreamReader()
+    try:
+        pipe, _ = await asyncio.get_running_loop().connect_read_pipe(
+            lambda: asyncio.StreamReaderProtocol(output), read_end
+        )
+    except BaseException:
+        read_end.close()
+        os.close(write_fd)
+        raise
+    return output, pipe, write_fd
+
+
 async def _run_process(command: list[str], cwd: str, env: dict[str, str], run_id: str) -> AsyncIterator[RunEvent]:
     """Run *command* and yield one ``log`` per output line, then ``exit`` (or ``error`` if it could not launch)."""
     logger.info("run_start", run_id=run_id, command=command, cwd=cwd)
     # Our own pipe rather than stdout=PIPE: a process that left the group (setsid) can hold the write end past the
     # run, and asyncio's Process has no public way to drop the read end.
-    read_fd, write_fd = os.pipe()
-    output = asyncio.StreamReader()
     try:
-        pipe, _ = await asyncio.get_running_loop().connect_read_pipe(
-            lambda: asyncio.StreamReaderProtocol(output), os.fdopen(read_fd, "rb", buffering=0)
-        )
-    except BaseException:
-        os.close(write_fd)
-        raise
+        output, pipe, write_fd = await _open_output_pipe()
+    except OSError as exc:  # out of file descriptors
+        yield RunEvent(run_id=run_id, type="error", message=f"failed to launch {command[0]}: {exc}")
+        return
     try:
         try:
             proc = await asyncio.create_subprocess_exec(

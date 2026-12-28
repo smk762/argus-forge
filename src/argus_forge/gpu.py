@@ -177,8 +177,17 @@ async def lease_training(
 
 
 async def _stop(task: asyncio.Task[None] | None) -> None:
+    """Cancel the sampler and wait for it. Its own errors don't matter; a cancel of the caller does.
+
+    Awaiting a task passes the caller's cancel on to that task, so both cancels arrive here as the
+    same CancelledError from a cancelled task. Only the caller's own count tells them apart.
+    """
     if task is None:
         return
+    caller = asyncio.current_task()
+    before = caller.cancelling() if caller else 0
     task.cancel()
     with contextlib.suppress(asyncio.CancelledError, Exception):
         await task
+    if caller and caller.cancelling() > before:
+        raise asyncio.CancelledError

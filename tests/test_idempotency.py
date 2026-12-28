@@ -202,6 +202,19 @@ async def test_prune_drops_only_expired_records_whose_run_is_over(tmp_path: Path
     assert set(IdempotencyStore(tmp_path, clock=lambda: now)._records) == kept
 
 
+def test_an_unreadable_created_at_counts_as_expired_and_a_naive_one_is_utc() -> None:
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    store = IdempotencyStore(None, retention_s=3600, clock=lambda: now)
+    bad = store.new_record(key_hash("bad"), "a" * 32, "f")
+    bad.created_at = "not-a-timestamp"
+    assert store.expired(bad)
+    naive = store.new_record(key_hash("naive"), "b" * 32, "f")
+    naive.created_at = "2026-01-01T00:30:00"
+    assert not store.expired(naive)
+    naive.created_at = "2025-12-31T22:00:00"
+    assert store.expired(naive)
+
+
 def test_a_key_whose_run_was_evicted_is_409_not_a_second_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(jobs, "MAX_FINISHED_JOBS", 1)
     export = forge_stub(tmp_path, "kohya", "exit 0\n")

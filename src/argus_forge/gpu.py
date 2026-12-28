@@ -188,4 +188,6 @@ async def _stop(task: asyncio.Task[None] | None) -> None:
         if not task.cancelled():
             raise
     except Exception:
-        pass
+        # Suppress any exception from awaiting a cancelled task;
+        # the task is being torn down and the exception is irrelevant.
+        pass  # noqa: S110

@@ -229,11 +229,16 @@ def test_manifest_1x_row_outside_the_dataset_view_counts_missing(tmp_path: Path,
     (export / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
     info, _ = inspect_export(export)
     assert (info.image_count, info.missing_from_disk) == (1, 1)
-    # Flattened, the same row lands at its basename, which does count.
-    if rel != "x.gif":
-        (export / "x.png").write_bytes(PNG_1PX)
-        info, _ = inspect_export(export)
-        assert (info.image_count, info.missing_from_disk) == (2, 0)
+    if rel == "x.gif":
+        return
+    # An unrelated image with that basename is not this row's: claiming it would pair it with the wrong caption.
+    (export / "x.png").write_bytes(PNG_1PX)
+    info, _ = inspect_export(export)
+    assert (info.image_count, info.missing_from_disk) == (2, 1)
+    # Flattened (nothing at rel_path), the row does land at its basename.
+    (export / rel).unlink()
+    info, _ = inspect_export(export)
+    assert (info.image_count, info.missing_from_disk) == (2, 0)
 
 
 def test_scan_export_exposes_reusable_resolved_and_images(export_factory: ExportFactory) -> None:

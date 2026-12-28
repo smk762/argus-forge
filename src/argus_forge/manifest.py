@@ -166,8 +166,9 @@ def exported_location(export_dir: Path, row: ManifestRow) -> Path | None:
         return None
     for rel in (row.rel_path, Path(row.rel_path).name):
         probed = _under_export(export_dir, rel)
-        if probed is not None and probed.is_file() and _is_dataset_member(PurePosixPath(rel)):
-            return probed
+        if probed is not None and probed.is_file():
+            # Found but excluded is missing: probing on could claim another image that shares the basename.
+            return probed if _is_dataset_member(PurePosixPath(rel)) else None
     return None
 
 

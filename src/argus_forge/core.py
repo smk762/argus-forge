@@ -149,7 +149,8 @@ def collect_captions(
         if not src_caption.is_file():
             continue
         dest_caption = caption_path(dest_img)
-        if dest_caption.exists():
+        # A dangling link doesn't "exist", but copying onto it would create its target, wherever that is.
+        if dest_caption.exists() or dest_caption.is_symlink():
             continue
         if not dry_run:
             shutil.copy2(src_caption, dest_caption)

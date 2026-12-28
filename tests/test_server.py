@@ -920,3 +920,19 @@ def test_a_writing_config_touches_the_export_root_off_the_event_loop(
     resp = client.post("/config", json={"export_dir": str(export), "trainer": "kohya"})
     assert resp.status_code == 200
     assert on_loop == [False]  # resolved once, in a worker thread
+
+
+def test_a_dangling_caption_symlink_is_not_written_through(tmp_path: Path, export_factory: ExportFactory) -> None:
+    """The export's contents are untrusted: a .txt link in it must not let /config create a file outside it."""
+    root = tmp_path / "root"
+    export = export_factory(n=2, source_captions=2, name="root/exp")
+    outside = tmp_path / "outside.txt"
+    (export / "img_000.txt").symlink_to(outside)
+    # The factory writes the sources beside the root, so fence at tmp_path: only the link is under test.
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
+        resp = client.post("/config", json={"export_dir": str(root / "exp"), "trainer": "kohya"})
+    assert resp.status_code == 200, resp.text
+    assert not outside.exists()
+    assert (export / "img_000.txt").is_symlink()
+    assert resp.json()["captions_collected"] == 1  # the other image still gets its caption
+    assert (export / "img_001.txt").read_text(encoding="utf-8") == "source caption 1"

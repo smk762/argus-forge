@@ -220,6 +220,17 @@ def test_serve_binds_loopback_unless_told_otherwise(
     assert bound["host"] == host
 
 
+def test_serve_token_warning_names_what_is_refused_and_what_stays_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The POST routes get the 503; the warning used to list them as the reads that don't."""
+    warning = next(
+        line for line in _serve_kwargs(monkeypatch, ["--host", "0.0.0.0"])["_stderr"].splitlines() if "503" in line
+    )
+    refused, open_ = warning.split("503")
+    assert all(route in refused for route in ("/inspect", "/config", "/run")) and "read" not in refused.lower()
+    assert "Reads" in open_ and not any(route in open_ for route in ("/inspect", "/config"))
+    assert "503" not in _serve_kwargs(monkeypatch, [])["_stderr"]  # loopback is open without a token
+
+
 def test_serve_export_root_env_silences_the_warning(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(ARGUS_ROOT_ENV, "/data/out")
     assert "No export root" not in _serve_kwargs(monkeypatch, [])["_stderr"]

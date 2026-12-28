@@ -604,8 +604,8 @@ class JobRegistry:
         """
         return sorted((job for job in self._jobs.values() if job.holds_a_slot), key=lambda job: job.started_at)
 
-    def active_run_for_export(self, export_dir: str) -> Job | None:
-        """The active non-dry run training *export_dir*, if any.
+    def active_run_for_export(self, export_dir: str, trainer: str | None = None) -> Job | None:
+        """The active non-dry run training *export_dir* (with *trainer*, when given), if any.
 
         Compared on the real path so a symlink alias of the same export cannot
         skip the 409 that keeps a writing ``/config`` off a live trainer. Blocking
@@ -614,7 +614,7 @@ class JobRegistry:
         """
         wanted = _real_export_dir(export_dir)
         for job in self.active_runs():
-            if _real_export_dir(job.export_dir) == wanted:
+            if trainer in (None, job.req.trainer) and _real_export_dir(job.export_dir) == wanted:
                 return job
         return None
 

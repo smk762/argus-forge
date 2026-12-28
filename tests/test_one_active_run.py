@@ -239,16 +239,41 @@ def test_a_dry_run_is_exempt_both_ways(tmp_path: Path) -> None:
 
 
 def test_max_active_runs_raises_the_limit(tmp_path: Path) -> None:
-    export = forge_stub(tmp_path, "kohya", "echo up\nsleep 30\n")
+    exports = [forge_stub(tmp_path / name, "kohya", "echo up\nsleep 30\n") for name in ("a", "b", "c")]
     with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path), max_active_runs=2)) as client:
-        ids = [client.post("/run", json=_body(export)).json()["run_id"] for _ in range(2)]
-        third = client.post("/run", json=_body(export))
+        ids = [client.post("/run", json=_body(export)).json()["run_id"] for export in exports[:2]]
+        third = client.post("/run", json=_body(exports[2]))
         _assert_run_active(third, ids[0])  # names the oldest active run
         assert third.json()["detail"].startswith("2 runs are already active")
         for run_id in ids:
             client.post(f"/run/{run_id}/cancel")
     with pytest.raises(ValueError):
         create_app(host="127.0.0.1", export_root=str(tmp_path), max_active_runs=0)
+
+
+def test_a_raised_limit_still_refuses_two_runs_that_write_the_same_output(tmp_path: Path) -> None:
+    """The snapshot keeps the export's output_dir, so a second run of it would overwrite the first one's LoRA."""
+    export = forge_stub(tmp_path, "kohya", "echo up\nsleep 30\n")
+    other_trainer = export / "forge" / "diffusers"
+    other_trainer.mkdir()
+    (other_trainer / "train.sh").write_text("#!/usr/bin/env bash\nsleep 30\n", encoding="utf-8")
+    (export / "metadata.jsonl").write_text("{}\n", encoding="utf-8")
+    alias = tmp_path / "alias"
+    alias.symlink_to(export)
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path), max_active_runs=3)) as client:
+        run_id = client.post("/run", json=_body(export)).json()["run_id"]
+        for same in (export, alias):
+            _assert_run_active(client.post("/run", json=_body(same)), run_id)
+        assert client.post("/run", json=_body(export, dry_run=True)).status_code == 202
+        # The other trainer writes its own forge/<trainer>/output.
+        diffusers = client.post("/run", json=_body(export, trainer="diffusers"))
+        assert diffusers.status_code == 202
+        client.post(f"/run/{run_id}/cancel")
+        _wait(client, run_id)
+        again = client.post("/run", json=_body(export))
+        assert again.status_code == 202
+        for started in (diffusers, again):
+            client.post(f"/run/{started.json()['run_id']}/cancel")
 
 
 def test_max_active_runs_comes_from_the_env_and_a_bad_value_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:

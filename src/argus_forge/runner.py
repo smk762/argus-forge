@@ -180,6 +180,9 @@ def _replace_in_shell(text: str, refs: tuple[str, ...], path: str) -> str:
     }
     out: list[str] = []
     quote = ""  # the quote character we are inside, if any
+    # Longest first: a shorter name must not consume a longer one that starts
+    # with it ($DATA vs $DATA_DIR), and the result must not depend on tuple order.
+    refs = tuple(sorted(refs, key=len, reverse=True))
     i = 0
     while i < len(text):
         ref = next((r for r in refs if text.startswith(r, i)), None)

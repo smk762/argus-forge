@@ -101,7 +101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ADR-0014). The compose default for `ARGUS_GPU_LOCK_DIR` and `.env.example` change from `/tmp/argus-gpu`, and
   compose adds the container to the `argus` group (`group_add: "8120"`) so the uid-1000 forge user can lock in it.
   The suite settings file is still never mounted. A world-writable directory let any local account hold the lock
-  and stall every GPU job on the host; cortex still accepts one, with a warning.
+  and stall every GPU job on the host, so cortex 0.22 refuses one.
   **Upgrading:** create the directory with the tmpfiles.d line `d /run/argus-gpu 2770 root argus -` in
   `/etc/tmpfiles.d/argus-gpu.conf`, then `sudo systemd-tmpfiles --create /etc/tmpfiles.d/argus-gpu.conf`
   (`sudo groupadd --gid 8120 argus` first if the host lacks the group). If `.env` sets

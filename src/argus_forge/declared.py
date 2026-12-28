@@ -86,7 +86,7 @@ IDEMPOTENCY_RETENTION_S = _forge(
 MAX_ACTIVE_RUNS = _forge(
     "MAX_ACTIVE_RUNS",
     "How many runs may be active (queued for a GPU lease, or running) at once. Unset: 1, so a second POST /run\n"
-    "is a 409 while one is active.",
+    "is a 409 while one is active. Above 1, a second run of the same export and trainer is still a 409.",
     section=_SERVER,
 )
 

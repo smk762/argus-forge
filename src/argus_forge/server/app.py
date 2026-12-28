@@ -670,7 +670,8 @@ def create_app(
         **TRAINING_DISABLED,
         409: {
             "model": RunActiveError,
-            "description": "a run is already active (queued for its GPU lease, or running): the body is a "
+            "description": "a run is already active (queued for its GPU lease, or running), or one already trains this "
+            "export with this trainer: the body is a "
             "RunActiveError with code run_active. Or the Idempotency-Key was already used with a different "
             "request body, or the run it started is no longer retained: a plain {detail} with no code",
         },

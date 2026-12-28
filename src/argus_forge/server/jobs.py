@@ -453,8 +453,10 @@ class Job:
             if status == "succeeded" and not self.req.dry_run:
                 # Before _finalize, so a poller that sees `succeeded` sees the LoRA
                 # too. Off the loop: it hashes a file of hundreds of MB.
+                # The trainer has already exited 0 and `exit` is published: a
+                # cancel here must not rewrite that success as `cancelled`.
                 try:
-                    self.lora = await asyncio.to_thread(lora_artifact, self.req, config_dir=self.config_dir)
+                    self.lora = await self._hash_lora_after_success()
                 except ForgeError as exc:
                     self.message = f"the trainer exited 0, but forge found no LoRA: {exc}"
                     logger.warning("run_lora_missing", run_id=self.run_id, error=str(exc))
@@ -473,6 +475,24 @@ class Job:
             self._publish(RunEvent(run_id=self.run_id, type="error", message=self.message))
             status = "failed"
         self._finalize(status)
+
+    async def _hash_lora_after_success(self) -> RunArtifact:
+        """Hash the LoRA after a successful exit, even if this job is cancelled.
+
+        ``asyncio.to_thread`` cannot stop the hash once it has started, and the
+        trainer is already gone. Waiting the hash out keeps ``succeeded`` and
+        the artifact together, which a poller reads as one ``RunState``.
+        """
+        hash_task = asyncio.create_task(asyncio.to_thread(lora_artifact, self.req, config_dir=self.config_dir))
+        while not hash_task.done():
+            try:
+                await asyncio.wait({hash_task})
+            except asyncio.CancelledError:
+                current = asyncio.current_task()
+                if current is not None:
+                    while current.cancelling() > 0:
+                        current.uncancel()
+        return hash_task.result()
 
     async def cancel(self) -> None:
         # Guard against a re-entrant cancel (a double-clicked UI, a retry after

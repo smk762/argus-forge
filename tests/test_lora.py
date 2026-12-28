@@ -234,6 +234,36 @@ async def test_lora_is_set_before_the_run_turns_succeeded(tmp_path: Path, monkey
     assert job.status == "succeeded" and job.lora is not None
 
 
+async def test_cancel_while_hashing_the_lora_keeps_a_succeeded_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The trainer already exited 0: a cancel during the hash must not rewrite that as cancelled."""
+    from argus_forge.server import jobs
+
+    hashing = threading.Event()
+    release = threading.Event()
+    real = jobs.lora_artifact
+
+    def slow(req: RunRequest, **kw):  # noqa: ANN202 - test spy
+        hashing.set()
+        assert release.wait(5)
+        return real(req, **kw)
+
+    monkeypatch.setattr(jobs, "lora_artifact", slow)
+    job = _job(_kohya_run(tmp_path))
+    job._task = asyncio.create_task(job._drive())
+    assert await asyncio.to_thread(hashing.wait, 5)
+    cancel = asyncio.create_task(job.cancel())
+    await asyncio.sleep(0.05)
+    release.set()
+    await asyncio.wait_for(cancel, timeout=10)
+    await asyncio.wait_for(job._task, timeout=10)
+    assert job.status == "succeeded" and job.lora is not None
+    events = [ev async for ev in job.subscribe()]
+    assert [ev.type for ev in events] == ["start", "exit"]
+    assert events[-1].returncode == 0
+
+
 async def test_a_run_that_left_no_lora_still_succeeds_and_says_so(tmp_path: Path) -> None:
     job = _job(_kohya_run(tmp_path, write_lora=False))
     job._task = asyncio.create_task(job._drive())

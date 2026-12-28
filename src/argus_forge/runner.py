@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import os
 import re
 import shlex
@@ -115,9 +114,6 @@ def prepare_run(req: RunRequest) -> tuple[list[str], str]:
             f"no forged config to run at {script} — run `argus-forge config {export_dir} --trainer {req.trainer}` first"
         )
     return ["bash", str(script)], str(script.parent)
-
-
-_HASH_CHUNK = 1 << 20
 
 
 # Config files a runnable trainer reads, by name relative to the export. Hashed
@@ -269,13 +265,9 @@ def lora_artifact(req: RunRequest, *, config_dir: Path | None = None) -> RunArti
     if not path.is_absolute():
         # Relative to the trainer's own cwd (its checkout), which forge doesn't know.
         raise ForgeError(f"the forged config names a relative LoRA output ({path}); forge cannot tell where it is")
-    digest = hashlib.sha256()
-    size = 0
     try:
-        with path.open("rb") as fh:
-            while chunk := fh.read(_HASH_CHUNK):
-                digest.update(chunk)
-                size += len(chunk)
+        digest = sha256_file(path)
+        size = path.stat().st_size
     except FileNotFoundError as exc:
         raise ForgeError(f"no LoRA at {path}, where the forged config says the trainer writes it") from exc
     except OSError as exc:
@@ -284,7 +276,7 @@ def lora_artifact(req: RunRequest, *, config_dir: Path | None = None) -> RunArti
         export_path: str | None = path.relative_to(export_dir).as_posix()
     except ValueError:
         export_path = None
-    return RunArtifact(path=str(path), export_path=export_path, sha256=digest.hexdigest(), size_bytes=size)
+    return RunArtifact(path=str(path), export_path=export_path, sha256=digest, size_bytes=size)
 
 
 # How long output is still read once the trainer's launcher has exited but something it

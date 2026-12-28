@@ -17,15 +17,13 @@ emitter's interface.
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 from typing import Protocol
 
 import structlog
-from pydantic import ValidationError
 
-from argus_forge.manifest import SPEECH_MANIFEST_NAME
+from argus_forge.manifest import SPEECH_MANIFEST_NAME, read_versioned_manifest
 from argus_forge.models import (
     SUPPORTED_SPEECH_MANIFEST_MAJORS,
     ForgeError,
@@ -34,7 +32,6 @@ from argus_forge.models import (
     SpeechDataset,
     SpeechManifestRow,
     SpeechSource,
-    manifest_major,
 )
 
 logger = structlog.get_logger()
@@ -59,46 +56,17 @@ def read_speech_manifest(path: Path) -> list[SpeechManifestRow]:
     root, a transcript that isn't its clip's ``<stem>.txt``, a non-speech
     profile), and a file mixing majors.
     """
-    rows: list[SpeechManifestRow] = []
-    understood = ", ".join(f"{m}.x" for m in SUPPORTED_SPEECH_MANIFEST_MAJORS)
-    first_major: str | None = None
-    with path.open(encoding="utf-8") as f:
-        for lineno, line in enumerate(f, start=1):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                data = json.loads(line)
-            except Exception as exc:
-                raise ForgeError(f"{path.name}:{lineno}: unreadable speech manifest row: {exc}") from exc
-            # The version is checked before the row's shape: a 2.x row may not fit
-            # the 1.x model at all, and the honest error is the version, not a field.
-            version = data.get("speech_manifest_version") if isinstance(data, dict) else None
-            if not isinstance(version, str) or not version:
-                raise ForgeError(f"{path.name}:{lineno}: row has no speech_manifest_version")
-            major = manifest_major(version)
-            if major not in SUPPORTED_SPEECH_MANIFEST_MAJORS:
-                raise ForgeError(
-                    f"{path.name}:{lineno}: speech_manifest_version {version} is not supported "
-                    f"(this build understands {understood}) — upgrade argus-forge or re-export"
-                )
-            if first_major is None:
-                first_major = major
-            elif major != first_major:
-                raise ForgeError(
-                    f"{path.name}:{lineno}: speech_manifest_version {version} mixes major {major}.x with "
-                    f"the file's earlier {first_major}.x rows — a manifest must be one version; re-export"
-                )
-            try:
-                rows.append(SpeechManifestRow.model_validate(data))
-            except ValidationError as exc:
-                detail = "; ".join(
-                    f"{'.'.join(str(p) for p in e['loc']) + ': ' if e['loc'] else ''}"
-                    f"{e['msg'].removeprefix('Value error, ')}"
-                    for e in exc.errors()
-                )
-                raise ForgeError(f"{path.name}:{lineno}: {detail}") from exc
-    return rows
+    # The version is checked before the row's shape: a 2.x row may not fit
+    # the 1.x model at all, and the honest error is the version, not a field.
+    return read_versioned_manifest(
+        path,
+        row_model=SpeechManifestRow,
+        version_field="speech_manifest_version",
+        supported_majors=SUPPORTED_SPEECH_MANIFEST_MAJORS,
+        kind="speech manifest",
+        version_before_shape=True,
+        include_error_loc=True,
+    )
 
 
 def _resolve(export_dir: Path, row: SpeechManifestRow) -> tuple[Path, Path] | None:

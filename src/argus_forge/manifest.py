@@ -15,7 +15,7 @@ from pathlib import Path, PurePath, PurePosixPath
 
 import structlog
 from argus_cortex.fs import is_within
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from argus_forge.heuristics import dataset_size_status, suggest_training_params
 from argus_forge.models import (
@@ -42,6 +42,99 @@ SPEECH_MANIFEST_NAME = "speech_manifest.jsonl"
 FORGE_DIR_NAME = "forge"
 
 
+def _validation_detail(exc: ValidationError, *, include_loc: bool) -> str:
+    parts: list[str] = []
+    for err in exc.errors():
+        msg = err["msg"].removeprefix("Value error, ")
+        if include_loc and err["loc"]:
+            loc = ".".join(str(p) for p in err["loc"])
+            parts.append(f"{loc}: {msg}")
+        else:
+            parts.append(msg)
+    return "; ".join(parts)
+
+
+def read_versioned_manifest[RowT: BaseModel](
+    path: Path,
+    *,
+    row_model: type[RowT],
+    version_field: str,
+    supported_majors: tuple[str, ...],
+    kind: str = "manifest",
+    version_before_shape: bool = False,
+    include_error_loc: bool = False,
+) -> list[RowT]:
+    """Parse a versioned JSON Lines manifest, refusing a file forge cannot trust.
+
+    Each failure names the offending line: a row whose major is not in
+    *supported_majors*, a row that breaks *row_model*, and a file that mixes
+    majors. *version_before_shape* checks the version on the raw object first,
+    so a newer row that no longer fits the current model is refused for its
+    version rather than a missing field. Cortex's ``read_jsonl`` skips a bad
+    line; a handoff from another stage is refused instead.
+    """
+    rows: list[RowT] = []
+    understood = ", ".join(f"{m}.x" for m in supported_majors)
+    first_major: str | None = None
+    with path.open(encoding="utf-8") as f:
+        for lineno, line in enumerate(f, start=1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                data = json.loads(line)
+            except Exception as exc:
+                raise ForgeError(f"{path.name}:{lineno}: unreadable {kind} row: {exc}") from exc
+            version: str | None = None
+            if version_before_shape:
+                raw = data.get(version_field) if isinstance(data, dict) else None
+                if not isinstance(raw, str) or not raw:
+                    raise ForgeError(f"{path.name}:{lineno}: row has no {version_field}")
+                version = raw
+                _refuse_unsupported_or_mixed(
+                    path, lineno, version_field, version, supported_majors, understood, first_major
+                )
+                if first_major is None:
+                    first_major = manifest_major(version)
+            try:
+                row = row_model.model_validate(data)
+            except ValidationError as exc:
+                raise ForgeError(
+                    f"{path.name}:{lineno}: {_validation_detail(exc, include_loc=include_error_loc)}"
+                ) from exc
+            if not version_before_shape:
+                version = getattr(row, version_field)
+                _refuse_unsupported_or_mixed(
+                    path, lineno, version_field, version, supported_majors, understood, first_major
+                )
+                if first_major is None:
+                    first_major = manifest_major(version)
+            rows.append(row)
+    return rows
+
+
+def _refuse_unsupported_or_mixed(
+    path: Path,
+    lineno: int,
+    version_field: str,
+    version: str,
+    supported_majors: tuple[str, ...],
+    understood: str,
+    first_major: str | None,
+) -> None:
+    major = manifest_major(version)
+    if major not in supported_majors:
+        raise ForgeError(
+            f"{path.name}:{lineno}: {version_field} {version} is not supported "
+            f"(this build understands {understood}) — upgrade argus-forge or re-export"
+        )
+    if first_major is not None and major != first_major:
+        raise ForgeError(
+            f"{path.name}:{lineno}: {version_field} {version} mixes major {major}.x with "
+            f"the file's earlier {first_major}.x rows — a manifest must be one version; re-export"
+        )
+
+
 def resolve_export_dir(export_dir: str) -> Path:
     """A request's ``export_dir`` as an absolute path.
 
@@ -63,36 +156,12 @@ def read_manifest(path: Path) -> list[ManifestRow]:
     root — validated on the model); and a file that mixes major versions, which
     is a corrupt concatenation rather than one handoff.
     """
-    rows: list[ManifestRow] = []
-    understood = ", ".join(f"{m}.x" for m in SUPPORTED_MANIFEST_MAJORS)
-    first_major: str | None = None
-    with path.open(encoding="utf-8") as f:
-        for lineno, line in enumerate(f, start=1):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                row = ManifestRow.model_validate(json.loads(line))
-            except ValidationError as exc:
-                detail = "; ".join(e["msg"].removeprefix("Value error, ") for e in exc.errors())
-                raise ForgeError(f"{path.name}:{lineno}: {detail}") from exc
-            except Exception as exc:
-                raise ForgeError(f"{path.name}:{lineno}: unreadable manifest row: {exc}") from exc
-            major = manifest_major(row.manifest_version)
-            if major not in SUPPORTED_MANIFEST_MAJORS:
-                raise ForgeError(
-                    f"{path.name}:{lineno}: manifest_version {row.manifest_version} is not supported "
-                    f"(this build understands {understood}) — upgrade argus-forge or re-export"
-                )
-            if first_major is None:
-                first_major = major
-            elif major != first_major:
-                raise ForgeError(
-                    f"{path.name}:{lineno}: manifest_version {row.manifest_version} mixes major {major}.x with "
-                    f"the file's earlier {first_major}.x rows — a manifest must be one version; re-export"
-                )
-            rows.append(row)
-    return rows
+    return read_versioned_manifest(
+        path,
+        row_model=ManifestRow,
+        version_field="manifest_version",
+        supported_majors=SUPPORTED_MANIFEST_MAJORS,
+    )
 
 
 def _is_dataset_member(rel: PurePath) -> bool:

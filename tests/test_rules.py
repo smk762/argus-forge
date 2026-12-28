@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 
 import argus_cortex
+import yaml
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
@@ -46,8 +47,14 @@ def test_adr_0011_records_that_lan_reads_stay_open() -> None:
 
 
 def test_release_publish_skips_an_already_uploaded_version() -> None:
-    text = (REPO / ".github/workflows/release.yml").read_text(encoding="utf-8")
-    assert text.count("skip-existing: true") >= 2
+    workflow = yaml.safe_load((REPO / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+    skips = {
+        name: step.get("with", {}).get("skip-existing")
+        for name, job in workflow["jobs"].items()
+        for step in job.get("steps", ())
+        if "pypa/gh-action-pypi-publish" in step.get("uses", "")
+    }
+    assert skips == {"publish-testpypi": True, "publish-pypi": True}
 
 
 def test_every_write_route_is_refused_or_known_safe_under_readonly(tmp_path: Path) -> None:

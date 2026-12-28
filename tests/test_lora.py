@@ -483,7 +483,9 @@ def test_store_confines_every_path_to_its_runs_dir(tmp_path: Path, run_id: str) 
 def test_concurrent_saves_of_one_run_never_share_a_temp_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Each save writes its own temp file, so one save's rename can't take another's half-written bytes."""
     temps: list[str] = []
+    errors: list[BaseException] = []
     real_replace = os.replace
+    ready = threading.Barrier(3)
 
     def replace(src: object, dst: object) -> None:
         temps.append(str(src))
@@ -495,10 +497,24 @@ def test_concurrent_saves_of_one_run_never_share_a_temp_file(tmp_path: Path, mon
         RunState(run_id="d" * 32, trainer="kohya", export_dir="/x", status="failed", started_at="t", message=f"m{i}")
         for i in range(3)
     ]
-    for state in states:
-        store.save(state)
+
+    def saver(state: RunState) -> None:
+        try:
+            ready.wait(5)
+            store.save(state)
+        except BaseException as exc:  # noqa: BLE001 - record what the worker thread raised
+            errors.append(exc)
+
+    threads = [threading.Thread(target=saver, args=(state,)) for state in states]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+        assert not thread.is_alive()
+    assert errors == []
     assert len(set(temps)) == 3
-    assert store.load() == [states[-1]]
+    loaded = store.load()
+    assert len(loaded) == 1 and loaded[0] in states
     assert [p.name for p in store.dir.iterdir()] == [f"{'d' * 32}.json"]  # no temp file left behind
 
 
@@ -525,22 +541,38 @@ def test_delete_does_not_lose_to_an_in_flight_save(tmp_path: Path, monkeypatch: 
     release = threading.Event()
     real_replace = os.replace
 
+    errors: list[BaseException] = []
+
     def blocked_replace(src: object, dst: object) -> None:
         started.set()
-        assert release.wait(5)
+        if not release.wait(5):
+            raise TimeoutError("save was not released")
         real_replace(src, dst)
 
     monkeypatch.setattr(os, "replace", blocked_replace)
 
     def saver() -> None:
-        store.save(state)
+        try:
+            store.save(state)
+        except BaseException as exc:  # noqa: BLE001 - record what the worker thread raised
+            errors.append(exc)
+
+    def deleter_run() -> None:
+        try:
+            store.delete(run_id)
+        except BaseException as exc:  # noqa: BLE001 - record what the worker thread raised
+            errors.append(exc)
 
     thread = threading.Thread(target=saver)
     thread.start()
     assert started.wait(5)
-    deleter = threading.Thread(target=store.delete, args=(run_id,))
+    deleter = threading.Thread(target=deleter_run)
     deleter.start()
+    deleter.join(0.1)
+    assert deleter.is_alive()  # delete must wait for the in-flight save's lock
     release.set()
     thread.join(5)
     deleter.join(5)
+    assert not thread.is_alive() and not deleter.is_alive()
+    assert errors == []
     assert store.load() == []

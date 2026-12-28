@@ -180,5 +180,12 @@ async def _stop(task: asyncio.Task[None] | None) -> None:
     if task is None:
         return
     task.cancel()
-    with contextlib.suppress(asyncio.CancelledError, Exception):
+    try:
         await task
+    except asyncio.CancelledError:
+        # Re-raise if the *caller* was cancelled (task.cancelled() is False
+        # because the task itself hasn't had its cancellation processed yet).
+        if not task.cancelled():
+            raise
+    except Exception:
+        pass

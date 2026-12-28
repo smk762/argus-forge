@@ -151,7 +151,12 @@ def test_schema_write_and_check(tmp_path: Path) -> None:
         "SD_SCRIPTS_DIR",
     }
     profile = schema["$defs"]["TargetProfile"]
-    assert profile["then"]["properties"]["target_backend"]["default"] is None
+    # The then-branch now enforces target_backend to be null or a known TTS family
+    then_props = profile["then"]["properties"]["target_backend"]["anyOf"]
+    then_types = [b.get("type") for b in then_props]
+    assert "null" in then_types
+    then_enum = [b.get("enum") for b in then_props if "enum" in b]
+    assert ["qwen3-tts", "xtts-v2"] in then_enum
     assert runner.invoke(app, ["schema", "--output", str(out), "--check"]).exit_code == 0
     out.write_text("{}")
     assert runner.invoke(app, ["schema", "--output", str(out), "--check"]).exit_code == 1

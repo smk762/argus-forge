@@ -29,6 +29,7 @@ import asyncio
 import contextlib
 import hashlib
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -165,17 +166,51 @@ def _require_config_file(path: Path, export_dir: Path) -> None:
         raise ForgeError(f"no forged config to run at {path} — run `argus-forge config {export_dir}` first")
 
 
+def _replace_in_shell(text: str, refs: tuple[str, ...], path: str) -> str:
+    """Bash source *text* with each of *refs* replaced by *path*, quoted for where it stands.
+
+    A bare word takes a ``shlex.quote`` token, but inside double quotes that
+    token's own quotes would be literal, so there the path is escaped instead.
+    Comments are copied as they are, so an apostrophe in one opens no quote.
+    """
+    quoted = {
+        "": shlex.quote(path),
+        '"': re.sub(r'([\\"$`])', r"\\\1", path),
+        "'": path.replace("'", "'\\''"),
+    }
+    out: list[str] = []
+    quote = ""  # the quote character we are inside, if any
+    i = 0
+    while i < len(text):
+        ref = next((r for r in refs if text.startswith(r, i)), None)
+        if ref is not None:
+            out.append(quoted[quote])
+            i += len(ref)
+            continue
+        char = text[i]
+        step = 1
+        if char == "\\" and quote != "'":
+            step = 2
+        elif char == quote:
+            quote = ""
+        elif not quote and char in "\"'":
+            quote = char
+        elif not quote and char == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
+            end = text.find("\n", i)
+            step = (end if end >= 0 else len(text)) - i
+        out.append(text[i : i + step])
+        i += step
+    return "".join(out)
+
+
 def _retarget_kohya_launcher(script: Path, src_out: Path, dest: Path) -> None:
     """Point a copied kohya train.sh at the snapshot's config.toml and dataset.toml."""
     text = script.read_text(encoding="utf-8")
     for name in ("config.toml", "dataset.toml"):
-        target = shlex.quote(str(dest / name))
-        text = text.replace(f'"$HERE/{name}"', target)
-        text = text.replace(f"'$HERE/{name}'", target)
-        text = text.replace(f"$HERE/{name}", target)
-        text = text.replace(f'"${{HERE}}/{name}"', target)
-        text = text.replace(f"${{HERE}}/{name}", target)
-        text = text.replace(str(src_out / name), str(dest / name))
+        path = str(dest / name)
+        for whole in (f'"$HERE/{name}"', f"'$HERE/{name}'", f'"${{HERE}}/{name}"'):
+            text = text.replace(whole, shlex.quote(path))
+        text = _replace_in_shell(text, (f"$HERE/{name}", f"${{HERE}}/{name}", str(src_out / name)), path)
     script.write_text(text, encoding="utf-8")
 
 

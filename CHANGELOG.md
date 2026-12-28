@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cancelling a run while forge is hashing its LoRA no longer turns a trainer exit 0 into `cancelled`.
   The hash finishes and the run stays `succeeded` with its artifact.
 
+- A run's copied kohya `train.sh` quotes the snapshot path for where it stands, so an edited launcher that writes
+  `"--config_file=$HERE/config.toml"`, or the export's absolute path, still works when the state or temp directory has a
+  space or `$` in its name.
+
 ## [0.5.1] - 2026-12-28
 
 ### Fixed

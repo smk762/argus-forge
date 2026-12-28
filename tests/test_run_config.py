@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import subprocess
 import time
 from pathlib import Path
 
@@ -90,6 +91,38 @@ def test_retarget_quotes_a_snapshot_path_with_spaces(tmp_path: Path, export_fact
     text = (dest / "train.sh").read_text(encoding="utf-8")
     assert f"'{dest / 'config.toml'}'" in text
     assert f"\"'{dest / 'config.toml'}'\"" not in text
+
+
+@pytest.mark.parametrize("snap", ["snap", "snap dir", "it's $HOME `x`"])
+@pytest.mark.parametrize(
+    "arg",
+    [
+        '"$HERE/config.toml"',
+        "$HERE/config.toml",
+        '"--config_file=$HERE/config.toml"',
+        '"--config_file=${HERE}/config.toml"',
+        "--config_file=$HERE/config.toml",
+        "{src}/config.toml",
+        '"{src}/config.toml"',
+        "'{src}/config.toml'",
+        '"--config_file={src}/config.toml"',
+    ],
+)
+def test_an_edited_launcher_hands_the_trainer_the_snapshot_path(tmp_path: Path, snap: str, arg: str) -> None:
+    """Whatever quoting the script uses, bash must pass the copy's path as one intact argument."""
+    export = forge_stub(tmp_path, "kohya", "")
+    out = export / FORGE_DIR_NAME / "kohya"
+    (out / "train.sh").write_text(
+        "#!/usr/bin/env bash\n# don't trip on this apostrophe\n"
+        'HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\n'
+        f"printf '%s\\n' {arg.replace('{src}', str(out))} end\n",
+        encoding="utf-8",
+    )
+    dest = tmp_path / snap
+    launch = snapshot_run_config(RunRequest(export_dir=str(export), trainer="kohya"), dest)
+    seen = subprocess.run(launch.command, capture_output=True, text=True, check=True, timeout=10).stdout.splitlines()
+    prefix = "--config_file=" if "--config_file=" in arg else ""
+    assert seen == [f"{prefix}{dest / 'config.toml'}", "end"]
 
 
 def test_run_reports_config_sha256_on_start_and_poll(tmp_path: Path) -> None:

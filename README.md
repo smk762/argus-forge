@@ -38,6 +38,8 @@ Along the way it:
   next to the exported copies trainers actually read,
 - warns when a flattened export collided on basenames (several manifest rows -> one file on disk) and leaves
   the ambiguous file uncaptioned instead of pairing it with the wrong caption,
+- warns when two exported images share a stem (`photo.jpg` and `photo.png` both read `photo.txt`) and leaves
+  both uncaptioned instead of pairing one sidecar with the other image,
 - emits one kohya subset per image directory (kohya's glob doesn't recurse — a structure-preserving export
   would otherwise train zero images),
 - **warns when one body pose dominates the set**: argus-curator's manifest 2.7 carries argus-puppet's

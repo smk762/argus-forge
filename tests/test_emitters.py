@@ -220,6 +220,42 @@ def test_basename_collision_warns_and_skips_caption(tmp_path: Path) -> None:
     assert result.captions_collected == 0
 
 
+def _stem_collision_export(tmp_path: Path) -> Path:
+    """Two exported images share a stem, so kohya/lens would read one ``photo.txt``."""
+    export = tmp_path / "stems"
+    export.mkdir()
+    rows = []
+    for folder, ext, caption in (("a", ".jpg", "caption jpg"), ("b", ".png", "caption png")):
+        src = tmp_path / "sources" / folder / f"photo{ext}"
+        src.parent.mkdir(parents=True)
+        src.write_bytes(PNG_1PX)
+        src.with_suffix(".txt").write_text(caption, encoding="utf-8")
+        dest_rel = f"photo{ext}"
+        (export / dest_rel).write_bytes(PNG_1PX)
+        rows.append(
+            {
+                "manifest_version": "2.0",
+                "rel_path": f"{folder}/photo{ext}",
+                "abs_path": str(src),
+                "exported_path": dest_rel,
+            }
+        )
+    (export / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    return export
+
+
+def test_stem_collision_warns_and_skips_caption(tmp_path: Path) -> None:
+    export = _stem_collision_export(tmp_path)
+    result = forge_config(ForgeRequest(export_dir=str(export), trainer="kohya"))
+    collision_warnings = [w for w in result.warnings if "caption sidecar collision" in w]
+    assert len(collision_warnings) == 1
+    assert "photo.jpg" in collision_warnings[0] and "photo.png" in collision_warnings[0]
+    # One sidecar cannot describe both images; leave both uncaptioned.
+    assert not (export / "photo.txt").exists()
+    assert result.captions_collected == 0
+    assert (export / "photo.jpg").is_file() and (export / "photo.png").is_file()
+
+
 def test_no_collision_for_preserved_structure(export_factory: ExportFactory) -> None:
     export = export_factory(n=4, preserve_structure=True, source_captions=4)
     result = forge_config(ForgeRequest(export_dir=str(export), trainer="kohya"))

@@ -33,6 +33,7 @@ the change, not the test. Add a row with every new check. [CLAUDE.md](CLAUDE.md)
 | Report a failed or OOM run to the broker as `ok` | `test_gpu::test_failed_run_is_reported_to_the_coordinator`, `::test_through_cortex_broker_client` |
 | Let `gpu-tenant.yaml` drift from the lease the runner takes | `test_gpu::test_manifest_validates_and_matches_the_lease` |
 | Pair a caption with the wrong image on a basename collision (leave it uncaptioned) | `test_emitters::test_basename_collision_warns_and_skips_caption` |
+| Pair a caption with the wrong image when two exported files share a stem (leave both uncaptioned) | `test_emitters::test_stem_collision_warns_and_skips_caption` |
 | Emit an unmapped container path into a config the host trainer reads | `test_emitters::test_no_unmapped_container_path_escapes_any_emitter` |
 | Emit a kohya config that trains zero images from a structure-preserving export (one subset per image dir) | `test_emitters::test_kohya_nested_export_gets_subset_per_directory` |
 | Compute pose metrics or call argus-puppet (the pose-dominance warning only counts curator's manifest `pose_cluster` / `pose_labels`) | `test_rules::test_forge_does_not_compute_pose_metrics_or_call_puppet` (no puppet, numeric-stack or HTTP-client import; no puppet endpoint or setting named) |

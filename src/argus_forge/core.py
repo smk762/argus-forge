@@ -209,10 +209,10 @@ def forge_config(req: ForgeRequest, *, caption_source_root: str | None = None) -
 
     sidecar_collisions = caption_sidecar_collisions(resolved)
     skip_captions = set(collisions)
-    for sidecar, images in sorted(sidecar_collisions.items()):
-        skip_captions.update(images)
+    for sidecar, colliding_images in sorted(sidecar_collisions.items()):
+        skip_captions.update(colliding_images)
         shown_images = []
-        for dest in images:
+        for dest in colliding_images:
             try:
                 shown_images.append(str(dest.relative_to(export_dir)))
             except ValueError:

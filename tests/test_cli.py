@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import contextlib
 import json
 from pathlib import Path
 
 import pytest
+from argus_cortex.taxonomy import SPEECH_CATEGORIES, TARGET_CATEGORIES, TargetProfile
 from conftest import ExportFactory, forge_stub
+from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from argus_forge.cli import _run_exit_status, app
@@ -157,6 +160,14 @@ def test_schema_write_and_check(tmp_path: Path) -> None:
     assert "null" in then_types
     then_enum = [b.get("enum") for b in then_props if "enum" in b]
     assert ["qwen3-tts", "xtts-v2"] in then_enum
+    # Each branch allows exactly the categories TargetProfile's validator accepts for that modality.
+    for branch, modality in (("then", "speech"), ("else", "image")):
+        accepted = []
+        for category in (*TARGET_CATEGORIES, *SPEECH_CATEGORIES):
+            with contextlib.suppress(ValidationError):
+                TargetProfile(modality=modality, target_category=category)
+                accepted.append(category)
+        assert sorted(profile[branch]["properties"]["target_category"]["enum"]) == sorted(accepted)
     assert runner.invoke(app, ["schema", "--output", str(out), "--check"]).exit_code == 0
     out.write_text("{}")
     assert runner.invoke(app, ["schema", "--output", str(out), "--check"]).exit_code == 1

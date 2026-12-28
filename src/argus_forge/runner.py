@@ -487,36 +487,55 @@ async def astream_run(
             shutil.rmtree(own_snapshot, ignore_errors=True)
 
 
+async def _open_output_pipe() -> tuple[asyncio.StreamReader, asyncio.ReadTransport, int]:
+    """A pipe for a child's output: its reader, the transport that closes our end, and the child's write end."""
+    read_fd, write_fd = os.pipe()
+    read_end = os.fdopen(read_fd, "rb", buffering=0)
+    output = asyncio.StreamReader()
+    try:
+        pipe, _ = await asyncio.get_running_loop().connect_read_pipe(
+            lambda: asyncio.StreamReaderProtocol(output), read_end
+        )
+    except BaseException:
+        read_end.close()
+        os.close(write_fd)
+        raise
+    return output, pipe, write_fd
+
+
 async def _run_process(command: list[str], cwd: str, env: dict[str, str], run_id: str) -> AsyncIterator[RunEvent]:
     """Run *command* and yield one ``log`` per output line, then ``exit`` (or ``error`` if it could not launch)."""
     logger.info("run_start", run_id=run_id, command=command, cwd=cwd)
+    # Our own pipe rather than stdout=PIPE: a process that left the group (setsid) can hold the write end past the
+    # run, and asyncio's Process has no public way to drop the read end.
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *command,
-            cwd=cwd,
-            env=env,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            start_new_session=True,  # own process group so we can reap grandchildren
-        )
-    except (OSError, ValueError) as exc:  # bash off PATH, bad cwd, NUL in an env value
+        output, pipe, write_fd = await _open_output_pipe()
+    except OSError as exc:  # out of file descriptors
         yield RunEvent(run_id=run_id, type="error", message=f"failed to launch {command[0]}: {exc}")
         return
-
     try:
-        assert proc.stdout is not None
-        async for line in _iter_output_lines(proc.stdout, lambda: proc.returncode is not None):
-            yield RunEvent(run_id=run_id, type="log", message=line)
-        # wait() also waits for the pipe to close, so it is only used when the exit isn't known yet.
-        returncode = proc.returncode if proc.returncode is not None else await proc.wait()
-        logger.info("run_done", run_id=run_id, returncode=returncode)
-        yield RunEvent(run_id=run_id, type="exit", returncode=returncode)
-    finally:
         try:
-            await _terminate(proc)
+            proc = await asyncio.create_subprocess_exec(
+                *command,
+                cwd=cwd,
+                env=env,
+                stdout=write_fd,
+                stderr=asyncio.subprocess.STDOUT,
+                start_new_session=True,  # own process group so we can reap grandchildren
+            )
+        except (OSError, ValueError) as exc:  # bash off PATH, bad cwd, NUL in an env value
+            yield RunEvent(run_id=run_id, type="error", message=f"failed to launch {command[0]}: {exc}")
+            return
         finally:
-            # A process that left the group (setsid) may still hold the pipe: drop our end of it, even if a second
-            # cancellation cut the grace short (close() kills a child that hasn't been reaped yet).
-            transport = getattr(proc, "_transport", None)
-            if transport is not None:
-                transport.close()
+            os.close(write_fd)  # the child has its own copy; ours would keep EOF from ever arriving
+
+        try:
+            async for line in _iter_output_lines(output, lambda: proc.returncode is not None):
+                yield RunEvent(run_id=run_id, type="log", message=line)
+            returncode = await proc.wait()
+            logger.info("run_done", run_id=run_id, returncode=returncode)
+            yield RunEvent(run_id=run_id, type="exit", returncode=returncode)
+        finally:
+            await _terminate(proc)
+    finally:
+        pipe.close()  # even if a second cancellation cut the grace short

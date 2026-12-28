@@ -312,17 +312,27 @@ def env_max_active_runs() -> int:
 
 
 class _RunActive(Exception):
-    """Raised inside ``POST /run`` when the active-run limit is reached; answered as a 409 RunActiveError."""
+    """Raised inside ``POST /run`` when an active run blocks a new one; answered as a 409 RunActiveError.
 
-    def __init__(self, blocking: Job, limit: int) -> None:
+    Either the active-run limit is reached, or (*same_output*) *blocking* already
+    trains this export with this trainer, so both would write the same files.
+    """
+
+    def __init__(self, blocking: Job, limit: int, *, same_output: bool = False) -> None:
         self.blocking = blocking
         self.limit = limit
+        self.same_output = same_output
 
 
 def _run_active_response(exc: _RunActive) -> JSONResponse:
     job = exc.blocking
     if exc.limit == 1:
         detail = f"a run is already active (run {job.run_id}, {_describe(job)}); wait for it to finish or cancel it"
+    elif exc.same_output:
+        detail = (
+            f"run {job.run_id} is already active for this export and trainer ({_describe(job)}), and both would "
+            "write the same output; wait for it to finish or cancel it"
+        )
     else:
         detail = (
             f"{exc.limit} runs are already active, the most this server allows (oldest: run {job.run_id}, "
@@ -393,7 +403,8 @@ def create_app(
 
     *max_active_runs* (default ``ARGUS_FORGE_MAX_ACTIVE_RUNS``, else 1) caps the
     runs active at once — queued for a GPU lease or running; ``POST /run`` past
-    it is a 409 :class:`~argus_forge.models.RunActiveError`.
+    it is a 409 :class:`~argus_forge.models.RunActiveError`. So is a second run
+    of one export with one trainer below it: both would write the same output.
 
     *trusted_hosts* (default ``FORGE_TRUSTED_HOSTS``) names the hosts this server
     is reached by, so a page it serves itself (``/docs``) can write when it is
@@ -659,7 +670,8 @@ def create_app(
         **TRAINING_DISABLED,
         409: {
             "model": RunActiveError,
-            "description": "a run is already active (queued for its GPU lease, or running): the body is a "
+            "description": "a run is already active (queued for its GPU lease, or running), or one already trains this "
+            "export with this trainer: the body is a "
             "RunActiveError with code run_active. Or the Idempotency-Key was already used with a different "
             "request body, or the run it started is no longer retained: a plain {detail} with no code",
         },
@@ -693,6 +705,7 @@ def create_app(
             # exactly the window two concurrent requests would otherwise both
             # pass the check in.
             async with admission:
+                active: list[Job] = []
                 if not req.dry_run:  # a dry run takes no lease and starts no process
                     active = registry.active_runs()
                     if len(active) >= run_limit:
@@ -702,6 +715,12 @@ def create_app(
                 # request; the caller gets its id back and watches via GET /run/{id}/stream.
                 try:
                     fenced, command, cwd = await asyncio.to_thread(work)
+                    if active:  # below a raised limit: the config snapshot still names the export's one output dir
+                        holder = await asyncio.to_thread(
+                            registry.active_run_for_export, fenced.export_dir, fenced.trainer
+                        )
+                        if holder is not None:
+                            raise _RunActive(holder, run_limit, same_output=True)
                     return registry.start(fenced, command, cwd)
                 except ForgeError as exc:
                     raise HTTPException(status_code=400, detail=str(exc)) from exc

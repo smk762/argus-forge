@@ -947,6 +947,15 @@
         "properties": {
           "target_backend": {
             "type": "string"
+          },
+          "target_category": {
+            "enum": [
+              "identity",
+              "wardrobe",
+              "pose_composition",
+              "setting",
+              "concept"
+            ]
           }
         }
       },
@@ -1043,6 +1052,14 @@
                 ],
                 "type": "string"
               }
+            ]
+          },
+          "target_category": {
+            "enum": [
+              "voice",
+              "accent",
+              "language",
+              "speaking_style"
             ]
           }
         }

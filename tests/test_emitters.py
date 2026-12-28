@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from conftest import PNG_1PX, ExportFactory, decollided_export
+from pydantic import ValidationError
 
 from argus_forge.core import forge_config, parse_path_map, slugify
 from argus_forge.models import ForgeError, ForgeRequest, ParamOverrides
@@ -17,10 +18,16 @@ def test_slugify() -> None:
     assert slugify("--") == "dataset"
 
 
-@pytest.mark.parametrize("name", ["../escape", "a/b", "a\\b", ".", "..", ""])
+@pytest.mark.parametrize("name", ["../escape", "a/b", "a\\b", ".", ".."])
 def test_output_name_refuses_a_path(name: str) -> None:
-    with pytest.raises(Exception, match="output_name"):
+    with pytest.raises(ValidationError, match="must be a file name, not a path"):
         ForgeRequest(export_dir="/data/exp", trainer="kohya", output_name=name)
+
+
+def test_output_name_refuses_an_empty_name() -> None:
+    with pytest.raises(ValidationError) as caught:
+        ForgeRequest(export_dir="/data/exp", trainer="kohya", output_name="")
+    assert [e["loc"] for e in caught.value.errors()] == [("output_name",)]
 
 
 def test_kohya_emits_valid_toml(export_factory: ExportFactory) -> None:

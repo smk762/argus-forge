@@ -342,7 +342,8 @@ A `dry_run` is exempt both ways: it takes no GPU lease and starts no process, so
 real run. After a restart nothing stale blocks: a run that was in flight when forge went away is restored
 `failed` (or saved `cancelled` by a graceful stop), so it is not active. A host whose GPU broker can place several
 runs at once (several GPUs behind argus-iris) can raise the limit with `ARGUS_FORGE_MAX_ACTIVE_RUNS` (default 1;
-an unparseable or sub-1 value falls back to 1); the 409 then names the oldest active run.
+an unparseable or sub-1 value falls back to 1); the 409 then names the oldest active run. Below the raised limit, a
+second run of the same export with the same trainer is still a 409, naming that run: both would write the same output.
 
 > The local CLI `argus-forge run` streams live in your terminal and is independent of the server registry.
 

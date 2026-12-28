@@ -434,8 +434,8 @@ def serve(
         )
     if not is_loopback_host(host) and not API_TOKEN.get():
         typer.echo(
-            f"Bound off loopback with no {API_TOKEN_ENV}: every request but a read (/inspect, /config, /run) "
-            "is refused with 503 until it is set.",
+            f"Bound off loopback with no {API_TOKEN_ENV}: /inspect, /config, /run and its cancel are refused with 503 "
+            "until it is set. Reads (GET /runs, /run/{id}, /trainers, /health) stay open.",
             err=True,
         )
     if not resolved_root:

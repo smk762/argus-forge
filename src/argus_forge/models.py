@@ -20,6 +20,7 @@ from typing import Literal
 # Re-exported: the rest of forge (and consumers) import the taxonomy from here.
 from argus_cortex.provenance import Provenance
 from argus_cortex.taxonomy import (  # noqa: F401
+    SPEECH_CATEGORIES,
     TARGET_CATEGORIES,
     TARGET_STYLES,
     TargetCategory,
@@ -680,7 +681,8 @@ def _speech_backend_schema(schema: dict) -> dict:
 
     Enforce the rule with actual constraints rather than non-enforced ``default``
     annotations: speech-branch allows only null or a known TTS family, image-branch
-    requires a non-null string backend.
+    requires a non-null string backend. Each branch also allows only its own
+    modality's categories, the pairing TargetProfile's after-validator enforces.
     """
     profile = schema.get("$defs", {}).get("TargetProfile")
     if not isinstance(profile, dict):
@@ -693,10 +695,16 @@ def _speech_backend_schema(schema: dict) -> dict:
                     {"type": "null"},
                     {"enum": ["qwen3-tts", "xtts-v2"], "type": "string"},
                 ]
-            }
+            },
+            "target_category": {"enum": list(SPEECH_CATEGORIES)},
         }
     }
-    profile["else"] = {"properties": {"target_backend": {"type": "string"}}}
+    profile["else"] = {
+        "properties": {
+            "target_backend": {"type": "string"},
+            "target_category": {"enum": list(TARGET_CATEGORIES)},
+        }
+    }
     return schema
 
 

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import contextlib
 import json
 from pathlib import Path
 
 import pytest
+from argus_cortex.taxonomy import SPEECH_CATEGORIES, TARGET_CATEGORIES, TargetProfile
 from conftest import ExportFactory, forge_stub
+from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from argus_forge.cli import _run_exit_status, app
@@ -157,6 +160,14 @@ def test_schema_write_and_check(tmp_path: Path) -> None:
     assert "null" in then_types
     then_enum = [b.get("enum") for b in then_props if "enum" in b]
     assert ["qwen3-tts", "xtts-v2"] in then_enum
+    # Each branch allows exactly the categories TargetProfile's validator accepts for that modality.
+    for branch, modality in (("then", "speech"), ("else", "image")):
+        accepted = []
+        for category in (*TARGET_CATEGORIES, *SPEECH_CATEGORIES):
+            with contextlib.suppress(ValidationError):
+                TargetProfile(modality=modality, target_category=category)
+                accepted.append(category)
+        assert sorted(profile[branch]["properties"]["target_category"]["enum"]) == sorted(accepted)
     assert runner.invoke(app, ["schema", "--output", str(out), "--check"]).exit_code == 0
     out.write_text("{}")
     assert runner.invoke(app, ["schema", "--output", str(out), "--check"]).exit_code == 1
@@ -207,6 +218,17 @@ def test_serve_binds_loopback_unless_told_otherwise(
     result = runner.invoke(app, ["serve", *argv])
     assert result.exit_code == 0, result.output
     assert bound["host"] == host
+
+
+def test_serve_token_warning_names_what_is_refused_and_what_stays_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The POST routes get the 503; the warning used to list them as the reads that don't."""
+    warning = next(
+        line for line in _serve_kwargs(monkeypatch, ["--host", "0.0.0.0"])["_stderr"].splitlines() if "503" in line
+    )
+    refused, open_ = warning.split("503")
+    assert all(route in refused for route in ("/inspect", "/config", "/run")) and "read" not in refused.lower()
+    assert "Reads" in open_ and not any(route in open_ for route in ("/inspect", "/config"))
+    assert "503" not in _serve_kwargs(monkeypatch, [])["_stderr"]  # loopback is open without a token
 
 
 def test_serve_export_root_env_silences_the_warning(monkeypatch: pytest.MonkeyPatch) -> None:

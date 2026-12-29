@@ -37,8 +37,8 @@ default; write routes need a service token off loopback"): `server.DEFAULT_BIND`
    Chosen: the suite road, unchanged.
 2. **The same, with `open_without_token=False`** (always closed, loopback included), which cortex ADR-0012
    "Consequences" offers a service whose writes are as dangerous as `/run`. Not chosen for now: every local `serve`
-   would need a token before studio on the same machine could forge a config. Open for the maintainer to choose
-   instead; it is a one-argument change.
+   would need a token before studio on the same machine could forge a config. The maintainer confirmed that on
+   2026-12-29; it stays a one-argument change.
 3. **Gate only `/run` and `/config`**, the routes ADR-0010 names. Rejected: a per-route list misses a route added later,
    and `/inspect` reads any directory under the export root.
 4. **Keep loopback-only binding and no token** (ADR-0010 as it stands). Rejected for the container gap above.
@@ -73,6 +73,14 @@ default; write routes need a service token off loopback"): `server.DEFAULT_BIND`
   are closed until the operator sets a token. Reads (`GET`, `HEAD`, `OPTIONS`) stay open on a LAN bind with no token:
   `GET /runs`, `GET /run/{id}`, `GET /run/{id}/lora`, `GET /run/{id}/stream` and `GET /trainers` can be read by anyone
   who can reach the port. That is the cortex read-list, recorded here rather than implied by "LAN bind is closed".
+- Bad, and accepted by the maintainer on 2026-12-29: what those reads give anyone on the LAN, token set or not.
+  - `GET /runs` and `GET /run/{id}`: each run's id, export directory, launch command, working directory, times, status
+    and failure message, plus the sha256 of each config file.
+  - `GET /run/{id}/lora` (also on `RunState.lora`): the LoRA's absolute path, sha256 and size. Not its weights: no route
+    serves the file.
+  - `GET /run/{id}/stream`: every line the trainer prints, which forge does not filter.
+
+  An operator who doesn't want that keeps the loopback bind, or puts a proxy that authenticates reads in front.
 - Good: forge's token code is cortex's, so the read list, the fail-closed default and the token-on-loopback rule
   match lens and every later service.
 - Bad (**breaking**): every compose or image deployment refuses `/inspect`, `/config` and `/run` with `503` until
@@ -82,12 +90,13 @@ default; write routes need a service token off loopback"): `server.DEFAULT_BIND`
   frontend holds the token. Exempting those two under demo-safe mode is possible later (`exempt_paths`) but is not
   done here.
 - Neutral: on loopback with no token set, a same-host reverse proxy or tunnel makes every caller look loopback and
-  open (cortex ADR-0012 "Consequences"). Setting the token closes it; option 2 would close it by default.
+  open (cortex ADR-0012 "Consequences"). Setting the token closes it; option 2 would close it by default. The maintainer
+  accepted this on 2026-12-29.
 
 ## When to revisit
 
-If a loopback forge behind a proxy is found open in practice, or the maintainer prefers forge always closed (option
-2). If the public demo needs anonymous config preview again. If the suite moves to per-caller credentials.
+If a loopback forge behind a proxy is found open in practice. If a run's logs or paths turn out to be sensitive on a
+LAN bind. If the public demo needs anonymous config preview again. If the suite moves to per-caller credentials.
 
 ## Sources
 

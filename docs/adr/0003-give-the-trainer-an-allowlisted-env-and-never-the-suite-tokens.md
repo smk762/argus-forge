@@ -42,7 +42,7 @@ smk762/argus-forge#74, latest comment).
 
 ## Decision
 
-- A request's `env` may set only `models.RUN_ENV_KEYS` (`CUDA_VISIBLE_DEVICES`, `HF_HOME`,
+- A request's `env` may set only `models.RUN_ENV_KEYS` (`CUDA_VISIBLE_DEVICES`,
   `HF_HUB_OFFLINE`). `runner.prepare_run` refuses any other key with a `ForgeError`: a 400 from the server, a
   non-zero exit from the CLI (smk762/argus-forge#49).
 - `runner.child_env` removes `runner.SECRET_ENV_KEYS` (`ARGUS_GPU_BROKER_TOKEN`, `ARGUS_ADMIN_TOKEN`,
@@ -73,6 +73,8 @@ smk762/argus-forge#74, latest comment).
 - `SD_SCRIPTS_DIR` and `DIFFUSERS_SCRIPT` (`models.TRAINER_SCRIPT_ENV_KEYS`) name the code a run executes, so a request
   may not set them: they come from the server's own environment, or from the CLI user's shell or `--env`. #49 left them
   request-settable as "a separate change"; `test_server::test_run_refuses_a_caller_chosen_trainer_script` holds it now.
+- `HF_HOME` is in the same set. `accelerate launch` reads `$HF_HOME/accelerate/default_config.yaml`, and a
+  `training_script` there replaces the forged one. A client that chose a model cache per request can't any more.
 
 ## When to revisit
 

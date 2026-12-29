@@ -154,9 +154,10 @@ def test_run_blocked_env_is_400(client: TestClient, tmp_path: Path, key: str) ->
     assert key in resp.json()["detail"]
 
 
-@pytest.mark.parametrize("key", ["SD_SCRIPTS_DIR", "DIFFUSERS_SCRIPT"])
+@pytest.mark.parametrize("key", ["SD_SCRIPTS_DIR", "DIFFUSERS_SCRIPT", "HF_HOME"])
 def test_run_refuses_a_caller_chosen_trainer_script(client: TestClient, tmp_path: Path, key: str) -> None:
-    """These name the code train.sh executes, so they come from the server's own environment, never a request."""
+    """These choose the code train.sh executes (HF_HOME through accelerate's config file), so they come from the
+    server's own environment, never a request."""
     marker = tmp_path / "ran"
     evil = tmp_path / "evil"
     evil.mkdir()
@@ -238,7 +239,7 @@ def test_failed_launch_reports_the_reason(client: TestClient, tmp_path: Path) ->
     polled RunState, not only in the event stream."""
     export = forge_stub(tmp_path, "kohya", "echo hi\n")
     run_id = client.post(
-        "/run", json={"export_dir": str(export), "trainer": "kohya", "env": {"HF_HOME": "a\x00b"}}
+        "/run", json={"export_dir": str(export), "trainer": "kohya", "env": {"HF_HUB_OFFLINE": "a\x00b"}}
     ).json()["run_id"]
     final = _wait_terminal(client, run_id)
     assert final["status"] == "failed"

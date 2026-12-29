@@ -48,8 +48,8 @@ async def test_run_dry_run_does_not_execute(tmp_path: Path) -> None:
 
 
 async def test_run_passes_env_through(tmp_path: Path) -> None:
-    export = forge_stub(tmp_path, "kohya", 'echo "val=$HF_HOME"\n')
-    events = await _collect(RunRequest(export_dir=str(export), trainer="kohya", env={"HF_HOME": "xyz"}))
+    export = forge_stub(tmp_path, "kohya", 'echo "val=$HF_HUB_OFFLINE"\n')
+    events = await _collect(RunRequest(export_dir=str(export), trainer="kohya", env={"HF_HUB_OFFLINE": "xyz"}))
     assert "val=xyz" in [e.message for e in events if e.type == "log"]
 
 
@@ -108,7 +108,7 @@ async def test_launch_failure_yields_terminal_error(tmp_path: Path) -> None:
     makes create_subprocess_exec raise ValueError), the stream ends with a
     terminal `error` event and no exception escapes."""
     export = forge_stub(tmp_path, "kohya", "echo hi\n")
-    events = await _collect(RunRequest(export_dir=str(export), trainer="kohya", env={"HF_HOME": "a\x00b"}))
+    events = await _collect(RunRequest(export_dir=str(export), trainer="kohya", env={"HF_HUB_OFFLINE": "a\x00b"}))
     assert events[0].type == "start"
     assert events[-1].type == "error"
     assert not any(e.type == "exit" for e in events)
@@ -152,7 +152,7 @@ def test_prepare_run_rejects_exec_hijacking_env(tmp_path: Path, key: str) -> Non
 
 def test_prepare_run_accepts_the_allowlisted_env(tmp_path: Path) -> None:
     export = forge_stub(tmp_path, "kohya", "echo hi\n")
-    env = {"HF_HUB_OFFLINE": "1", "CUDA_VISIBLE_DEVICES": "0", "HF_HOME": "/cache"}
+    env = {"HF_HUB_OFFLINE": "1", "CUDA_VISIBLE_DEVICES": "0"}
     prepare_run(RunRequest(export_dir=str(export), trainer="kohya", env=env))
 
 
@@ -164,15 +164,15 @@ async def test_disallowed_env_never_reaches_the_trainer_even_when_validation_is_
     hook.write_text('echo "hooked"\n', encoding="utf-8")
     monkeypatch.delenv("BASH_ENV", raising=False)
     monkeypatch.delenv("FORGE_INJECTED", raising=False)
-    export = forge_stub(tmp_path, "kohya", 'echo "inj=${FORGE_INJECTED:-unset} hf=$HF_HOME"\n')
+    export = forge_stub(tmp_path, "kohya", 'echo "inj=${FORGE_INJECTED:-unset} gpu=$CUDA_VISIBLE_DEVICES"\n')
     req = RunRequest(
         export_dir=str(export),
         trainer="kohya",
-        env={"BASH_ENV": str(hook), "FORGE_INJECTED": "yes", "HF_HOME": "/cache"},
+        env={"BASH_ENV": str(hook), "FORGE_INJECTED": "yes", "CUDA_VISIBLE_DEVICES": "7"},
     )
     script = export / "forge" / "kohya" / "train.sh"
     events = await _collect(req, resolved=(["bash", str(script)], str(script.parent)))
-    assert [e.message for e in events if e.type == "log"] == ["inj=unset hf=/cache"]
+    assert [e.message for e in events if e.type == "log"] == ["inj=unset gpu=7"]
 
 
 async def test_trainer_does_not_inherit_suite_secrets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

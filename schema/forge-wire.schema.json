@@ -760,7 +760,6 @@
           "propertyNames": {
             "enum": [
               "CUDA_VISIBLE_DEVICES",
-              "HF_HOME",
               "HF_HUB_OFFLINE"
             ]
           },

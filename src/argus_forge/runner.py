@@ -10,10 +10,10 @@ volume — the single-user LAN assumption of ``/config``. But note this is *not*
 sandboxed: a trainer script runs real code, so treat reaching the port as
 equivalent to shell access on the host.
 A request's env may set only :data:`~argus_forge.models.RUN_ENV_KEYS` (which
-GPU and model cache): every loader, shell and interpreter hook is refused, and
-so is where the trainer checkout lives
+GPU, and whether to download): every loader, shell and interpreter hook is
+refused, and so is anything that chooses the trainer code
 (:data:`~argus_forge.models.TRAINER_SCRIPT_ENV_KEYS`), which only the running
-process's own environment says. The child inherits the server's environment less
+process's own environment may set. The child inherits the server's environment less
 the suite's own secrets (:data:`SECRET_ENV_KEYS`). This is defence-in-depth, not
 a sandbox.
 

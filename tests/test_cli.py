@@ -122,17 +122,17 @@ def test_run_json_streams_ndjson_events(tmp_path: Path) -> None:
     assert types[0] == "start" and types[-1] == "exit"
 
 
-@pytest.mark.parametrize("key", ["SD_SCRIPTS_DIR", "DIFFUSERS_SCRIPT"])
+@pytest.mark.parametrize("key", ["SD_SCRIPTS_DIR", "DIFFUSERS_SCRIPT", "HF_HOME"])
 def test_run_env_flag_still_points_at_a_trainer_checkout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
 ) -> None:
     """POST /run refuses these keys, but the CLI is the user's own shell: --env sets them for the run."""
     monkeypatch.setenv(key, "/from/the/shell")  # also restores the variable after the CLI sets it
-    export = forge_stub(tmp_path, "kohya", f'echo "at=${key} hf=$HF_HOME"\n')
-    args = ["run", str(export), "--trainer", "kohya", "--env", f"{key}=/my/checkout", "--env", "HF_HOME=/cache"]
+    export = forge_stub(tmp_path, "kohya", f'echo "at=${key} gpu=$CUDA_VISIBLE_DEVICES"\n')
+    args = ["run", str(export), "--trainer", "kohya", "--env", f"{key}=/my/checkout", "--env", "CUDA_VISIBLE_DEVICES=7"]
     result = runner.invoke(app, args)
     assert result.exit_code == 0, result.output
-    assert "at=/my/checkout hf=/cache" in result.output
+    assert "at=/my/checkout gpu=7" in result.output
 
 
 def test_run_exit_status_mapping() -> None:
@@ -161,7 +161,6 @@ def test_schema_write_and_check(tmp_path: Path) -> None:
     env = schema["$defs"]["RunRequest"]["properties"]["env"]
     assert set(env["propertyNames"]["enum"]) == {
         "CUDA_VISIBLE_DEVICES",
-        "HF_HOME",
         "HF_HUB_OFFLINE",
     }
     profile = schema["$defs"]["TargetProfile"]

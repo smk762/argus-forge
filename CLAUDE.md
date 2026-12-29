@@ -49,7 +49,7 @@ across the suite (a banned import or API) belongs in argus-ci's `suite-rules/` c
   rule) when forge runs directly on a host; the container is never given the file. Tests never see a developer's file: `tests/conftest.py` sets `ARGUS_ENV_FILE=off`.
 - Shared suite code (taxonomy, wire-schema building, the server write-guard and env-flag helpers) lives in
   **argus-cortex** (`argus-cortex[server]`).
-- Run one test: `uv run --no-sync pytest tests/test_core.py::test_name -q`. `make help` lists the rest; ruff is pinned
+- Run one test: `uv run --no-sync pytest tests/test_heuristics.py::test_category_bias -q`. `make help` lists the rest; ruff is pinned
   (line length 120).
 - `structlog` for logging; Pydantic v2; async server and runner (`pytest asyncio_mode = auto`).
 

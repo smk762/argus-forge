@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- On the server, `POST /config` no longer follows a symlink in an export out of `--export-root`. A linked `forge/` or
+  `metadata.jsonl` is a 400 (it could overwrite any file forge can write), and the diffusers trainer ignores a linked
+  `.txt` with a warning (it returned the file's contents, in a dry run too). A linked `manifest.jsonl` is a 400 there and on `POST /inspect`:
+  values from it came back in the answer. Links inside the root, and the CLI, work as before.
+  `forge_config`'s `caption_source_root` argument is now `export_root`.
+
 ### Changed
 
 - argus-cortex 0.24 (`>=0.24.0,<0.25`). Idempotency records read `created_at` with `parse_iso`,

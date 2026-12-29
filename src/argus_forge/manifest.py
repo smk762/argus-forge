@@ -291,6 +291,7 @@ def caption_sidecar_collisions(resolved: list[Path | None]) -> dict[Path, list[P
 def scan_export(
     export_dir: Path,
     category: TargetCategory | None = None,
+    export_root: Path | None = None,
 ) -> tuple[DatasetInfo, list[ManifestRow], list[Path | None], list[Path]]:
     """One pass over an export dir: the derived :class:`DatasetInfo` plus the
     intermediates it is built from — ``resolved`` (row -> disk path, in manifest
@@ -298,11 +299,17 @@ def scan_export(
     that needs both (:func:`argus_forge.core.forge_config`) avoid re-walking the
     tree and re-stat()ing every row; :func:`inspect_export` is the plain
     ``(info, rows)`` view for callers that don't.
+
+    *export_root* is the server's fence (see :func:`argus_forge.core.forge_config`):
+    a ``manifest.jsonl`` that resolves outside it is refused, because its values come
+    back in the answer. None is unconstrained, for the CLI.
     """
     if not export_dir.is_dir():
         raise ForgeError(f"not a directory: {export_dir}")
 
     manifest_file = export_dir / MANIFEST_NAME
+    if export_root is not None and not is_within(export_root, manifest_file):
+        raise ForgeError(f"refusing to read {MANIFEST_NAME}: a symlink in the export leads outside the export root")
     if not manifest_file.is_file() and (export_dir / SPEECH_MANIFEST_NAME).is_file():
         # A speech export has no image manifest: read as a bare image folder it
         # would train on nothing and report "empty" instead of saying why.
@@ -345,7 +352,8 @@ def scan_export(
 def inspect_export(
     export_dir: Path,
     category: TargetCategory | None = None,
+    export_root: Path | None = None,
 ) -> tuple[DatasetInfo, list[ManifestRow]]:
     """Look at an export dir: images, captions, manifest, suggested params."""
-    info, rows, _, _ = scan_export(export_dir, category)
+    info, rows, _, _ = scan_export(export_dir, category, export_root)
     return info, rows

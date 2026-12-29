@@ -298,14 +298,16 @@ def forge_config(req: ForgeRequest, *, export_root: str | None = None) -> ForgeR
         ctx.map_hits += 1  # count it so path_note() reports the remap honestly
     files = EMITTERS[req.trainer](ctx)
 
+    if root is not None:
+        # Every target before the first write, so a refusal leaves no half-written config.
+        outside = [f.name for f in files if not is_within(root, export_dir / f.name)]
+        if outside:
+            why = f"{', '.join(outside)}: a symlink in the export leads outside the export root"
+            if not req.dry_run:
+                raise ForgeError(f"refusing to write {why}")
+            warnings.append(f"dry run: a real write would be refused for {why}")
+
     if not req.dry_run:
-        if root is not None:
-            # Every target before the first write, so a refusal leaves no half-written config.
-            outside = [f.name for f in files if not is_within(root, export_dir / f.name)]
-            if outside:
-                raise ForgeError(
-                    f"refusing to write {', '.join(outside)}: a symlink in the export leads outside the export root"
-                )
         for f in files:
             target = export_dir / f.name
             if f.name == "metadata.jsonl" and target.exists():

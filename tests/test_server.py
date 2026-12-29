@@ -966,6 +966,24 @@ def test_config_does_not_write_through_a_symlink_out_of_the_root(
     assert not list(export.rglob("train.sh"))  # refused before the first write
 
 
+@pytest.mark.parametrize("target", ["outside", "root/configs"])
+def test_a_dry_run_warns_when_the_real_write_would_be_refused(
+    tmp_path: Path, export_factory: ExportFactory, target: str
+) -> None:
+    export = export_factory(n=2, captions=2, name="root/exp")
+    linked = tmp_path / target
+    linked.mkdir()
+    (export / "forge").symlink_to(linked)
+    body = {"export_dir": str(export), "trainer": "kohya"}
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path / "root"))) as client:
+        dry = client.post("/config", json={**body, "dry_run": True})
+        real = client.post("/config", json=body)
+    assert dry.status_code == 200, dry.text
+    warned = [w for w in dry.json()["warnings"] if "would be refused" in w]
+    assert bool(warned) == (real.status_code == 400) == (target == "outside")
+    assert str(linked) not in dry.text
+
+
 def test_config_writes_through_a_symlink_that_stays_in_the_root(tmp_path: Path, export_factory: ExportFactory) -> None:
     export = export_factory(n=2, captions=2, name="root/exp")
     configs = tmp_path / "root" / "configs"

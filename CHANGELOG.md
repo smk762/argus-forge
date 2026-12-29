@@ -13,6 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so a caller could run a script of its choice. Either is a 400 now, and gone from the wire schema; set them in the
   server's own environment (the train image presets `SD_SCRIPTS_DIR`). `argus-forge run --env` still accepts both.
 
+### Changed
+
+- argus-cortex 0.24 (`>=0.24.0,<0.25`). Idempotency records read `created_at` with `parse_iso`,
+  key and request fingerprints use `sha256_hex`, the run store writes through `write_atomic`,
+  and a finished LoRA is hashed with `sha256_file`. Image and speech manifests share one
+  versioned JSON Lines reader. Unused env-name aliases (`LEGACY_ROOT_ENV`, `TRUSTED_HOSTS_ENV`,
+  `STATE_DIR_ENV`) are gone.
+
 ### Fixed
 
 - With `ARGUS_FORGE_MAX_ACTIVE_RUNS` above 1, a second `POST /run` for an export and trainer that already has an active

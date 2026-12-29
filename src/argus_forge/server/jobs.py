@@ -31,7 +31,6 @@ dependencies (structlog, and pydantic via :mod:`argus_forge.models`).
 from __future__ import annotations
 
 import asyncio
-import os
 import re
 import shutil
 import tempfile
@@ -41,7 +40,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import structlog
-from argus_cortex.fs import fsync_dir
+from argus_cortex.fs import fsync_dir, write_atomic
 from argus_cortex.timestamps import utc_now_iso
 from pydantic import ValidationError
 
@@ -112,27 +111,14 @@ class RunStore:
         return self.dir / f"{run_id}.json"
 
     def save(self, state: RunState) -> None:
-        tmp: Path | None = None
         try:
             path = self._path(state.run_id)
             with self._lock:
                 self.dir.mkdir(parents=True, exist_ok=True)
-                # A temp file of its own per write: a shared name would let two saves truncate each other.
-                fd, name = tempfile.mkstemp(dir=self.dir, prefix=f".{path.name}.", suffix=".tmp")
-                tmp = Path(name)
-                with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    fh.write(state.model_dump_json())
-                    fh.flush()
-                    # Else a crash after the rename can leave an empty or truncated record.
-                    os.fsync(fh.fileno())
-                os.replace(tmp, path)
-                tmp = None
-                fsync_dir(self.dir)
+                # write_atomic: its own temp file per write, fsynced, renamed, then the directory fsynced.
+                write_atomic(path, state.model_dump_json())
         except (OSError, ValueError) as exc:  # ValueError: a foreign run id, or text that isn't valid UTF-8
             logger.error("run_record_save_failed", run_id=state.run_id, error=repr(exc))
-        finally:
-            if tmp is not None:
-                tmp.unlink(missing_ok=True)
 
     def snapshot_dir(self, run_id: str) -> Path:
         """The directory holding *run_id*'s config copies, beside its JSON record."""

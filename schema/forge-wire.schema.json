@@ -944,6 +944,7 @@
       "else": {
         "properties": {
           "target_backend": {
+            "default": "sdxl",
             "type": "string"
           },
           "target_category": {
@@ -998,7 +999,6 @@
               "type": "null"
             }
           ],
-          "default": "sdxl",
           "title": "Target Backend"
         },
         "target_category": {
@@ -1050,7 +1050,8 @@
                 ],
                 "type": "string"
               }
-            ]
+            ],
+            "default": null
           },
           "target_category": {
             "enum": [

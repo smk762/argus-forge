@@ -184,6 +184,7 @@ def _replace_in_shell(text: str, refs: tuple[str, ...], path: str) -> str:
         "": shlex.quote(path),
         '"': re.sub(r'([\\"$`])', r"\\\1", path),
         "'": path.replace("'", "'\\''"),
+        "$'": path.replace("\\", "\\\\").replace("'", "\\'"),
     }
     out: list[str] = []
     quote = ""  # the quote character we are inside, if any
@@ -199,9 +200,13 @@ def _replace_in_shell(text: str, refs: tuple[str, ...], path: str) -> str:
             continue
         char = text[i]
         step = 1
-        if char == "\\" and quote != "'":
+        if not quote and text.startswith("$'", i):
+            quote = "$'"
             step = 2
-        elif char == quote:
+        elif char == "\\" and quote != "'":
+            # ANSI-C $'...' honours backslash escapes, including \'.
+            step = 2
+        elif (quote == "$'" and char == "'") or char == quote:
             quote = ""
         elif not quote and char in "\"'":
             quote = char
@@ -216,11 +221,29 @@ def _replace_in_shell(text: str, refs: tuple[str, ...], path: str) -> str:
 def _retarget_kohya_launcher(script: Path, src_out: Path, dest: Path) -> None:
     """Point a copied kohya train.sh at the snapshot's config.toml and dataset.toml."""
     text = script.read_text(encoding="utf-8")
+    original = text
     for name in ("config.toml", "dataset.toml"):
         path = str(dest / name)
+        refs = (f"$HERE/{name}", f"${{HERE}}/{name}", str(src_out / name))
+        replaced = 0
         for whole in (f'"$HERE/{name}"', f"'$HERE/{name}'", f'"${{HERE}}/{name}"'):
-            text = text.replace(whole, shlex.quote(path))
-        text = _replace_in_shell(text, (f"$HERE/{name}", f"${{HERE}}/{name}", str(src_out / name)), path)
+            n = text.count(whole)
+            if n:
+                text = text.replace(whole, shlex.quote(path))
+                replaced += n
+        rewritten = _replace_in_shell(text, refs, path)
+        if rewritten != text:
+            replaced += 1
+        text = rewritten
+        leftover = [ref for ref in refs if ref in text]
+        mentioned = any(ref in original for ref in refs)
+        allowed = {f"$HERE/{name}", f"${{HERE}}/{name}"}
+        unknown_var = any(
+            match.group(0) not in allowed
+            for match in re.finditer(rf"\$\{{?[A-Za-z_][A-Za-z0-9_]*\}}?/{re.escape(name)}", text)
+        )
+        if leftover or (mentioned and replaced == 0) or unknown_var:
+            raise ForgeError(f"could not retarget {name} in {script.name}: the launcher still names the export copy")
     script.write_text(text, encoding="utf-8")
 
 
@@ -533,13 +556,24 @@ async def _open_output_pipe() -> tuple[asyncio.StreamReader, asyncio.ReadTranspo
     read_fd, write_fd = os.pipe()
     read_end = os.fdopen(read_fd, "rb", buffering=0)
     output = asyncio.StreamReader()
+    pipe: asyncio.ReadTransport | None = None
     try:
         pipe, _ = await asyncio.get_running_loop().connect_read_pipe(
             lambda: asyncio.StreamReaderProtocol(output), read_end
         )
     except BaseException:
-        read_end.close()
-        os.close(write_fd)
+        # Once connect_read_pipe has built the transport it owns read_end and
+        # closes it on the next loop tick. Closing the fd here races that and
+        # can drop a reused descriptor. The transport sets the pipe non-blocking
+        # as soon as it takes the fd, so a still-blocking end was never taken.
+        if pipe is not None:
+            pipe.close()
+        else:
+            with contextlib.suppress(OSError, ValueError):
+                if not read_end.closed and os.get_blocking(read_end.fileno()):
+                    read_end.close()
+        with contextlib.suppress(OSError):
+            os.close(write_fd)
         raise
     return output, pipe, write_fd
 

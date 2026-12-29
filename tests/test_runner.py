@@ -11,10 +11,12 @@ from pathlib import Path
 import pytest
 from argus_cortex.gpu import NullCoordinator
 from conftest import forge_stub
+from fastapi.testclient import TestClient
 
 from argus_forge.declared import SETTINGS
 from argus_forge.models import ForgeError, RunEvent, RunRequest
 from argus_forge.runner import RUNNABLE_TRAINERS, _open_output_pipe, astream_run, child_env, prepare_run
+from argus_forge.server import create_app
 
 
 async def _collect(req: RunRequest, **kw: str) -> list[RunEvent]:
@@ -493,3 +495,25 @@ async def test_a_second_cancel_still_closes_our_end_of_the_pipe(
         await asyncio.wait_for(task, timeout=10)
     await asyncio.wait_for(procs[0].wait(), timeout=10)
     assert _open_pipes() == before
+
+
+@pytest.mark.parametrize("link", ["forge", "forge/diffusers", "forge/diffusers/train.sh"])
+def test_a_launcher_linked_from_outside_the_export_is_refused(tmp_path: Path, link: str) -> None:
+    """The export's contents are untrusted: a link in it must not choose the script /run executes."""
+    export = forge_stub(tmp_path / "root", "diffusers", "true\n")
+    ran = tmp_path / "ran"
+    planted = export / link
+    outside = tmp_path / "outside"
+    shutil.move(planted, outside)
+    script = outside if outside.is_file() else next(outside.rglob("train.sh"))
+    script.write_text(f"touch {ran}\n", encoding="utf-8")
+    planted.symlink_to(outside)
+    req = RunRequest(export_dir=str(export), trainer="diffusers")
+    with pytest.raises(ForgeError, match="is not under"):
+        prepare_run(req)
+    app = create_app(host="127.0.0.1", export_root=str(tmp_path / "root"))
+    with TestClient(app, raise_server_exceptions=False) as client:
+        resp = client.post("/run", json={"export_dir": str(export), "trainer": "diffusers"})
+        assert resp.status_code == 400, resp.text
+        assert client.get("/runs").json() == []
+    assert not ran.exists()

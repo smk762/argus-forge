@@ -28,7 +28,7 @@ the root cannot be followed; but the path handed downstream keeps the caller's
 spelling, because :func:`argus_forge.manifest.resolve_export_dir` owns that
 policy ("absolute but NOT symlink-resolved") and ``path_map`` prefixes are
 matched against it. Manifest ``abs_path`` caption sources are fenced too — see
-``caption_source_root`` on :class:`~argus_forge.models.ForgeRequest`.
+``export_root`` on :func:`~argus_forge.core.forge_config`.
 
 A ``POST /run`` carrying an ``Idempotency-Key`` header is safe to retry: the
 same key with the same body returns the run the first request started (with
@@ -623,14 +623,15 @@ def create_app(
         def work(fenced: str | None = None) -> ForgeResult:
             # Rewrite to the containment-checked path, so everything downstream
             # (emitters, caption collection, the forge/ tree) inherits the
-            # fence. caption_source_root fences the *other* untrusted path a
-            # request reaches: the manifest's abs_path caption sources. It is a
+            # fence. export_root fences the *other* untrusted paths a
+            # request reaches: the manifest's abs_path caption sources, and any
+            # symlink in the export that a read or write would follow. It is a
             # server-side argument, never a request field, so no caller can widen
             # its own fence.
             fenced = fenced or str(_fenced(req.export_dir))
             return forge_config(
                 req.model_copy(update={"export_dir": fenced}),
-                caption_source_root=str(resolved_root),
+                export_root=str(resolved_root),
             )
 
         async def write(fenced: str | None = None) -> ForgeResult:

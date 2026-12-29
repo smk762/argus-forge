@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- On the server, `POST /config` no longer follows a symlink in an export out of `--export-root`. A linked `forge/` or
+  `metadata.jsonl` is a 400 (it could overwrite any file forge can write), and a linked `.txt` is ignored with a warning
+  (diffusers returned its contents, in a dry run too). Links inside the root, and the CLI, work as before.
+
 ### Changed
 
 - argus-cortex 0.24 (`>=0.24.0,<0.25`). Idempotency records read `created_at` with `parse_iso`,

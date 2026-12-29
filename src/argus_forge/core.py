@@ -158,11 +158,13 @@ def collect_captions(
     return copied, refused
 
 
-def forge_config(req: ForgeRequest, *, caption_source_root: str | None = None) -> ForgeResult:
+def forge_config(req: ForgeRequest, *, export_root: str | None = None) -> ForgeResult:
     """Render (and unless ``dry_run``, write) trainer configs for an export dir.
 
-    *caption_source_root* fences the manifest's ``abs_path`` caption sources (see
-    :func:`collect_captions`). It is a caller-side argument rather than a request
+    *export_root* fences what the export's own contents can point at: the
+    manifest's ``abs_path`` caption sources (see :func:`collect_captions`), a
+    ``.txt`` sidecar an emitter inlines, and the files written here. A symlink
+    out of it is not followed. It is a caller-side argument rather than a request
     field precisely because it is a security boundary: the server passes its
     export root, the CLI passes None (unconstrained — it is the operator's own
     shell), and no HTTP caller can name it and thereby widen its own fence.
@@ -172,6 +174,7 @@ def forge_config(req: ForgeRequest, *, caption_source_root: str | None = None) -
         raise ForgeError(f"unknown trainer: {req.trainer} (expected one of {', '.join(EMITTERS)})")
 
     path_map = resolve_path_map(req.path_map)
+    root = Path(export_root) if export_root else None
 
     # One scan up front; reuse its resolved list and image list below instead of
     # re-walking the tree and re-stat()ing every row.
@@ -237,7 +240,7 @@ def forge_config(req: ForgeRequest, *, caption_source_root: str | None = None) -
             dry_run=req.dry_run,
             resolved=resolved,
             skip=skip_captions,
-            source_root=Path(caption_source_root) if caption_source_root else None,
+            source_root=root,
         )
         if captions_collected and req.dry_run:
             warnings.append(f"dry run: {captions_collected} caption sidecars would be collected from sources")
@@ -289,12 +292,20 @@ def forge_config(req: ForgeRequest, *, caption_source_root: str | None = None) -
         images=images,
         warnings=warnings,
         path_map=path_map,
+        read_root=root,
     )
     if base_model_mapped:
         ctx.map_hits += 1  # count it so path_note() reports the remap honestly
     files = EMITTERS[req.trainer](ctx)
 
     if not req.dry_run:
+        if root is not None:
+            # Every target before the first write, so a refusal leaves no half-written config.
+            outside = [f.name for f in files if not is_within(root, export_dir / f.name)]
+            if outside:
+                raise ForgeError(
+                    f"refusing to write {', '.join(outside)}: a symlink in the export leads outside the export root"
+                )
         for f in files:
             target = export_dir / f.name
             if f.name == "metadata.jsonl" and target.exists():

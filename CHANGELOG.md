@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `ARGUS_FORGE_MAX_ACTIVE_RUNS` above 1, a second `POST /run` for an export and trainer that already has an active
   run is a 409 `run_active`. Both runs used to start and write the same `output/`, overwriting each other's LoRA.
 - A run whose launch fails after its config was copied no longer leaves the copy, or a `running` record, behind.
+- The wire schema gives an omitted `target_category` the default of its modality (`voice` for speech). It gave every
+  profile `identity`, which its own speech rule refuses.
 - A 1.x manifest row that resolves to a file forge doesn't train on (under `forge/`, in a dotdir, or not a supported
   image) counts as missing from disk, as a 2.x row already did.
 - The wire schema allows a `TargetProfile` only the categories of its own modality, as the server already did.

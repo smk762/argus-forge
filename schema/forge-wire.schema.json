@@ -947,6 +947,7 @@
             "type": "string"
           },
           "target_category": {
+            "default": "identity",
             "enum": [
               "identity",
               "wardrobe",
@@ -1022,7 +1023,6 @@
               "type": "string"
             }
           ],
-          "default": "identity",
           "title": "Target Category"
         },
         "target_style": {
@@ -1053,6 +1053,7 @@
             "default": null
           },
           "target_category": {
+            "default": "voice",
             "enum": [
               "voice",
               "accent",

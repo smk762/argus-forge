@@ -288,3 +288,22 @@ def test_config_sha256_survives_a_restart(tmp_path: Path) -> None:
     with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path), state_dir=str(state_dir))) as client:
         restored = client.get(f"/run/{started['run_id']}").json()
         assert restored["config_sha256"] == started["config_sha256"]
+
+
+@pytest.mark.parametrize("persisted", [True, False])
+def test_a_run_that_fails_to_start_leaves_no_config_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, persisted: bool
+) -> None:
+    """The config is copied before the launch, so a launch that fails (here: no running loop) must remove it."""
+    export = forge_stub(tmp_path, "diffusers", "true\n")
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(temp))
+    state = tmp_path / "state"
+    registry = jobs.JobRegistry(state if persisted else None)
+    with pytest.raises(RuntimeError, match="no running event loop") as failed:
+        registry.start(RunRequest(export_dir=str(export), trainer="diffusers"), [], "")
+    # `failed` still holds the traceback, so the garbage collector cannot have done the cleanup.
+    assert failed.value.__traceback__ is not None
+    assert registry.list() == []
+    assert [p for d in (state, temp) for p in d.rglob("*") if p.is_file()] == []

@@ -678,7 +678,8 @@ WIRE_TITLE = "argus-forge wire contract"
 
 def _speech_backend_schema(schema: dict) -> dict:
     """JSON Schema cannot see TargetProfile's speech before-validator: a speech
-    profile that omits ``target_backend`` is ``None``, not the image default ``sdxl``.
+    profile that omits ``target_backend`` is ``None``, not the image default ``sdxl``,
+    and one that omits ``target_category`` is ``voice``, not ``identity``.
 
     Enforce the rule with actual constraints rather than non-enforced ``default``
     annotations: speech-branch allows only null or a known TTS family, image-branch
@@ -698,22 +699,23 @@ def _speech_backend_schema(schema: dict) -> dict:
                 ],
                 "default": None,
             },
-            "target_category": {"enum": list(SPEECH_CATEGORIES)},
+            "target_category": {"enum": list(SPEECH_CATEGORIES), "default": "voice"},
         }
     }
     profile["else"] = {
         "properties": {
             "target_backend": {"type": "string", "default": "sdxl"},
-            "target_category": {"enum": list(TARGET_CATEGORIES)},
+            "target_category": {"enum": list(TARGET_CATEGORIES), "default": "identity"},
         }
     }
     props = profile.get("properties")
-    if isinstance(props, dict) and isinstance(props.get("target_backend"), dict):
-        # The Pydantic field default is the image one. Applying it to a speech
-        # profile that omitted the key would fill "sdxl", which the then-branch
-        # then rejects. Leave the property without a default and put the
-        # modality defaults on the if/then branches instead.
-        props["target_backend"] = {k: v for k, v in props["target_backend"].items() if k != "default"}
+    for name in ("target_backend", "target_category"):
+        if isinstance(props, dict) and isinstance(props.get(name), dict):
+            # The Pydantic field default is the image one. Applying it to a speech
+            # profile that omitted the key would fill "sdxl" or "identity", which
+            # the then-branch then rejects. Leave the property without a default and
+            # put the modality defaults on the if/then branches instead.
+            props[name] = {k: v for k, v in props[name].items() if k != "default"}
     return schema
 
 

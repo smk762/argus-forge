@@ -168,6 +168,11 @@ def test_schema_write_and_check(tmp_path: Path) -> None:
     assert "default" not in profile["properties"]["target_backend"]
     assert profile["then"]["properties"]["target_backend"]["default"] is None
     assert profile["else"]["properties"]["target_backend"]["default"] == "sdxl"
+    # Each branch's defaults are what the server fills in for that modality.
+    assert "default" not in profile["properties"]["target_category"]
+    for branch, modality in (("then", "speech"), ("else", "image")):
+        filled = TargetProfile(modality=modality)
+        assert profile[branch]["properties"]["target_category"]["default"] == filled.target_category
     # The then-branch now enforces target_backend to be null or a known TTS family
     then_props = profile["then"]["properties"]["target_backend"]["anyOf"]
     then_types = [b.get("type") for b in then_props]

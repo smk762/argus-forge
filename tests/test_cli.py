@@ -154,6 +154,10 @@ def test_schema_write_and_check(tmp_path: Path) -> None:
         "SD_SCRIPTS_DIR",
     }
     profile = schema["$defs"]["TargetProfile"]
+    # Property-level default "sdxl" would fill a speech profile that omitted the key.
+    assert "default" not in profile["properties"]["target_backend"]
+    assert profile["then"]["properties"]["target_backend"]["default"] is None
+    assert profile["else"]["properties"]["target_backend"]["default"] == "sdxl"
     # The then-branch now enforces target_backend to be null or a known TTS family
     then_props = profile["then"]["properties"]["target_backend"]["anyOf"]
     then_types = [b.get("type") for b in then_props]

@@ -691,17 +691,25 @@ def _speech_backend_schema(schema: dict) -> dict:
                 "anyOf": [
                     {"type": "null"},
                     {"enum": ["qwen3-tts", "xtts-v2"], "type": "string"},
-                ]
+                ],
+                "default": None,
             },
             "target_category": {"enum": list(SPEECH_CATEGORIES)},
         }
     }
     profile["else"] = {
         "properties": {
-            "target_backend": {"type": "string"},
+            "target_backend": {"type": "string", "default": "sdxl"},
             "target_category": {"enum": list(TARGET_CATEGORIES)},
         }
     }
+    props = profile.get("properties")
+    if isinstance(props, dict) and isinstance(props.get("target_backend"), dict):
+        # The Pydantic field default is the image one. Applying it to a speech
+        # profile that omitted the key would fill "sdxl", which the then-branch
+        # then rejects. Leave the property without a default and put the
+        # modality defaults on the if/then branches instead.
+        props["target_backend"] = {k: v for k, v in props["target_backend"].items() if k != "default"}
     return schema
 
 

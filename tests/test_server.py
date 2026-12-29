@@ -154,6 +154,22 @@ def test_run_blocked_env_is_400(client: TestClient, tmp_path: Path, key: str) ->
     assert key in resp.json()["detail"]
 
 
+@pytest.mark.parametrize("key", ["SD_SCRIPTS_DIR", "DIFFUSERS_SCRIPT"])
+def test_run_refuses_a_caller_chosen_trainer_script(client: TestClient, tmp_path: Path, key: str) -> None:
+    """These name the code train.sh executes, so they come from the server's own environment, never a request."""
+    marker = tmp_path / "ran"
+    evil = tmp_path / "evil"
+    evil.mkdir()
+    (evil / "train.sh").write_text(f"touch {marker}\n", encoding="utf-8")
+    export = forge_stub(tmp_path, "kohya", f'bash "${key}/train.sh"\n')
+    resp = client.post("/run", json={"export_dir": str(export), "trainer": "kohya", "env": {key: str(evil)}})
+    if resp.is_success:
+        _wait_terminal(client, resp.json()["run_id"])
+    assert not marker.exists(), "the request chose the script that ran"
+    assert resp.status_code == 400
+    assert key in resp.json()["detail"]
+
+
 # --- job registry (#13): runs outlive the connection ---
 
 

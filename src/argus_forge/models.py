@@ -486,15 +486,18 @@ class ForgeResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
-# The only keys a run's caller-supplied ``env`` may set: where the trainer
-# checkout lives (each emitted train.sh reads exactly one of the first two) and
-# which GPU / model cache it uses. Anything else, loader and interpreter hooks
-# above all (``LD_*``, ``BASH_ENV``, ``ENV``, ``PATH``, ``PYTHON*``), could
-# change what code runs, so ``runner.prepare_run`` refuses it. A CLI user who
-# needs more sets it in their own shell, which the run inherits.
-RUN_ENV_KEYS: frozenset[str] = frozenset(
-    {"SD_SCRIPTS_DIR", "DIFFUSERS_SCRIPT", "CUDA_VISIBLE_DEVICES", "HF_HOME", "HF_HUB_OFFLINE"}
-)
+# The only keys a run's caller-supplied ``env`` may set: which GPU and model
+# cache it uses. Anything else, loader and interpreter hooks above all
+# (``LD_*``, ``BASH_ENV``, ``ENV``, ``PATH``, ``PYTHON*``), could change what
+# code runs, so ``runner.prepare_run`` refuses it. A CLI user who needs more
+# sets it in their own shell, which the run inherits.
+RUN_ENV_KEYS: frozenset[str] = frozenset({"CUDA_VISIBLE_DEVICES", "HF_HOME", "HF_HUB_OFFLINE"})
+
+# Where the trainer checkout lives; each emitted train.sh reads exactly one.
+# They name the code a run executes, so they come from the environment of the
+# process that runs it (the server's own, or the CLI user's shell or ``--env``),
+# never from a request.
+TRAINER_SCRIPT_ENV_KEYS: frozenset[str] = frozenset({"SD_SCRIPTS_DIR", "DIFFUSERS_SCRIPT"})
 
 # Filename stem for a forged LoRA. Path separators and ``..`` would let a caller
 # steer trainer writes (and OneTrainer's output_model_destination) outside output/.
@@ -507,10 +510,9 @@ class RunRequest(BaseModel):
 
     export_dir: str
     trainer: TrainerId
-    # Extra environment for the trainer process — typically where its checkout
-    # lives, e.g. {"SD_SCRIPTS_DIR": "/home/you/kohya-ss/sd-scripts"} for kohya
-    # or {"DIFFUSERS_SCRIPT": "/home/you/.../train_...py"} for diffusers.
-    # Keys outside RUN_ENV_KEYS are refused.
+    # Extra environment for the trainer process, e.g. {"CUDA_VISIBLE_DEVICES": "1"}.
+    # Keys outside RUN_ENV_KEYS are refused; where the trainer checkout lives
+    # (TRAINER_SCRIPT_ENV_KEYS) is the server's own setting.
     env: dict[str, str] = Field(
         default_factory=dict,
         json_schema_extra={"propertyNames": {"enum": sorted(RUN_ENV_KEYS)}},

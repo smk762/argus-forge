@@ -103,6 +103,9 @@ docker run --rm --init --gpus all --shm-size=8g \
   ufw-style host firewalls, so "the firewall will catch it" is not a safety net.
 - **kohya only.** OneTrainer is driven from its own UI, and the diffusers `train.sh` expects a diffusers
   examples checkout (`DIFFUSERS_SCRIPT`) this image doesn't carry.
+- **The trainer's location is the server's setting.** Set `SD_SCRIPTS_DIR` / `DIFFUSERS_SCRIPT` in forge's own
+  environment: a `POST /run` whose `env` names either is a 400, since they choose the code that runs. The CLI's
+  `run --env` still takes them.
 - The base checkpoint downloads from Hugging Face on first run; mount a cache at `.cache/huggingface` in the
   `forge` user's home to keep it across containers (docker-compose.yaml has the `hf-cache` volume with the full
   path, commented out), and `--shm-size` spares the dataloader docker's 64 MB `/dev/shm` default (the compose

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `POST /run` no longer takes `SD_SCRIPTS_DIR` or `DIFFUSERS_SCRIPT` in `env`: they name the code `train.sh` executes,
+  so a caller could run a script of its choice. Either is a 400 now, and gone from the wire schema; set them in the
+  server's own environment (the train image presets `SD_SCRIPTS_DIR`). `argus-forge run --env` still accepts both.
 - On the server, `POST /config` no longer follows a symlink in an export out of `--export-root`. A linked `forge/` or
   `metadata.jsonl` is a 400 (it could overwrite any file forge can write), and the diffusers trainer ignores a linked
   `.txt` with a warning (it returned the file's contents, in a dry run too). A linked `manifest.jsonl` is a 400 there and on `POST /inspect`:

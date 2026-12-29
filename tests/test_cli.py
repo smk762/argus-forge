@@ -122,6 +122,19 @@ def test_run_json_streams_ndjson_events(tmp_path: Path) -> None:
     assert types[0] == "start" and types[-1] == "exit"
 
 
+@pytest.mark.parametrize("key", ["SD_SCRIPTS_DIR", "DIFFUSERS_SCRIPT"])
+def test_run_env_flag_still_points_at_a_trainer_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    """POST /run refuses these keys, but the CLI is the user's own shell: --env sets them for the run."""
+    monkeypatch.setenv(key, "/from/the/shell")  # also restores the variable after the CLI sets it
+    export = forge_stub(tmp_path, "kohya", f'echo "at=${key} hf=$HF_HOME"\n')
+    args = ["run", str(export), "--trainer", "kohya", "--env", f"{key}=/my/checkout", "--env", "HF_HOME=/cache"]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert "at=/my/checkout hf=/cache" in result.output
+
+
 def test_run_exit_status_mapping() -> None:
     assert _run_exit_status(0, False) == 0
     assert _run_exit_status(3, False) == 3
@@ -148,10 +161,8 @@ def test_schema_write_and_check(tmp_path: Path) -> None:
     env = schema["$defs"]["RunRequest"]["properties"]["env"]
     assert set(env["propertyNames"]["enum"]) == {
         "CUDA_VISIBLE_DEVICES",
-        "DIFFUSERS_SCRIPT",
         "HF_HOME",
         "HF_HUB_OFFLINE",
-        "SD_SCRIPTS_DIR",
     }
     profile = schema["$defs"]["TargetProfile"]
     # Property-level default "sdxl" would fill a speech profile that omitted the key.

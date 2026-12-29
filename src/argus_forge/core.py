@@ -162,7 +162,7 @@ def forge_config(req: ForgeRequest, *, export_root: str | None = None) -> ForgeR
     """Render (and unless ``dry_run``, write) trainer configs for an export dir.
 
     *export_root* fences what the export's own contents can point at: the
-    manifest's ``abs_path`` caption sources (see :func:`collect_captions`), a
+    manifest itself, its ``abs_path`` caption sources (see :func:`collect_captions`), a
     ``.txt`` sidecar an emitter inlines, and the files written here. A symlink
     out of it is not followed. It is a caller-side argument rather than a request
     field precisely because it is a security boundary: the server passes its
@@ -178,7 +178,7 @@ def forge_config(req: ForgeRequest, *, export_root: str | None = None) -> ForgeR
 
     # One scan up front; reuse its resolved list and image list below instead of
     # re-walking the tree and re-stat()ing every row.
-    info, rows, resolved, images = scan_export(export_dir, category=req.category)
+    info, rows, resolved, images = scan_export(export_dir, category=req.category, export_root=root)
     if info.image_count == 0:
         raise ForgeError(f"no images found under {export_dir} (supported: {', '.join(sorted(SUPPORTED_EXTS))})")
 

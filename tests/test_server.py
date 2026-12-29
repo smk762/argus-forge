@@ -994,6 +994,30 @@ def test_config_does_not_return_a_file_linked_from_outside_the_root(
     assert any(w.startswith("1 caption(s) ignored") for w in resp.json()["warnings"])
 
 
+@pytest.mark.parametrize("route", ["/config", "/inspect"])
+@pytest.mark.parametrize("inside", [True, False])
+def test_a_manifest_linked_from_outside_the_root_is_refused(
+    tmp_path: Path, export_factory: ExportFactory, route: str, inside: bool
+) -> None:
+    """Its target profile and paths come back in the answer, so it is as fenced as a caption."""
+    export = export_factory(n=2, captions=2, name="root/exp")
+    manifest = tmp_path / ("root/shared.jsonl" if inside else "private.jsonl")
+    row = {"manifest_version": "1.0", "rel_path": "img_000.png", "abs_path": "/x/img_000.png"}
+    row["target_profile"] = {"checkpoint": "/hunter2.safetensors"}
+    manifest.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    (export / "manifest.jsonl").unlink()
+    (export / "manifest.jsonl").symlink_to(manifest)
+    body = {"export_dir": str(export)}
+    if route == "/config":
+        body |= {"trainer": "kohya", "dry_run": True}
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path / "root"))) as client:
+        resp = client.post(route, json=body)
+    assert resp.status_code == (200 if inside else 400), resp.text
+    assert ("hunter2" in resp.text) is inside
+    if not inside:
+        assert "outside the export root" in resp.json()["detail"] and str(manifest) not in resp.text
+
+
 def test_the_cli_follows_links_out_of_the_export(tmp_path: Path, export_factory: ExportFactory) -> None:
     """No fence on the operator's own shell: a forge/ kept elsewhere on purpose works."""
     from argus_forge.core import forge_config

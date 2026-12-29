@@ -594,7 +594,7 @@ def create_app(
     @app.post("/inspect", response_model=DatasetInfo)
     async def inspect(req: InspectRequest) -> DatasetInfo:
         def work() -> DatasetInfo:
-            info, _ = inspect_export(resolve_export_dir(str(_fenced(req.export_dir))), req.category)
+            info, _ = inspect_export(resolve_export_dir(str(_fenced(req.export_dir))), req.category, resolved_root)
             return info
 
         try:

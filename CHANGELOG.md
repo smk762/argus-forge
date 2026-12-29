@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - On the server, `POST /config` no longer follows a symlink in an export out of `--export-root`. A linked `forge/` or
   `metadata.jsonl` is a 400 (it could overwrite any file forge can write), and a linked `.txt` is ignored with a warning
-  (diffusers returned its contents, in a dry run too). Links inside the root, and the CLI, work as before.
+  (diffusers returned its contents, in a dry run too). A linked `manifest.jsonl` is a 400 there and on `POST /inspect`:
+  values from it came back in the answer. Links inside the root, and the CLI, work as before.
 
 ### Changed
 

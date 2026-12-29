@@ -76,9 +76,12 @@ def read_versioned_manifest[RowT: BaseModel](
     rows: list[RowT] = []
     understood = ", ".join(f"{m}.x" for m in supported_majors)
     first_major: str | None = None
-    with path.open(encoding="utf-8") as f:
-        for lineno, line in enumerate(f, start=1):
-            line = line.strip()
+    with path.open("rb") as f:
+        for lineno, raw_line in enumerate(f, start=1):
+            try:
+                line = raw_line.decode("utf-8").strip()
+            except UnicodeDecodeError as exc:
+                raise ForgeError(f"{path.name}:{lineno}: unreadable {kind} row: {exc}") from exc
             if not line:
                 continue
             try:

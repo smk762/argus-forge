@@ -72,7 +72,7 @@ def valid_key(key: str) -> bool:
 
 def key_hash(key: str) -> str:
     """The sha256 a key is stored and looked up under (the raw key is never persisted)."""
-    return sha256_hex(key.encode("ascii"))
+    return sha256_hex(key.encode("utf-8"))
 
 
 def request_fingerprint(req: RunRequest) -> str:

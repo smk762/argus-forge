@@ -188,6 +188,11 @@ async def test_disallowed_env_never_reaches_the_trainer_even_when_validation_is_
         "AUDIT_WORK_OPUS",
         "CORTEX_S3_SECRET_KEY",
         "CORTEX_PG_URL",
+        # Declared secret by echo, scout, herald and mint.
+        "ARGUS_ECHO_CLONE_TOKENS",
+        "ARGUS_SCOUT_BACKUPS_AUTH",
+        "ARGUS_HERALD_REVIEW_WEBHOOK",
+        "ARGUS_MINT_RPC_URL",
     ],
 )
 async def test_trainer_does_not_inherit_suite_secrets(

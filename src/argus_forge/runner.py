@@ -69,11 +69,12 @@ RUNNABLE_TRAINERS: tuple[str, ...] = tuple(t for t, info in TRAINER_INFO.items()
 # never needs them, and it runs third-party code (sd-scripts, pip packages), so
 # they are dropped from the environment it inherits. Matched by how the suite
 # names a credential, not listed, so a token added later is dropped too. The
-# audit's work tokens (AUDIT_WORK_*) and the store's database URL, which can
-# hold a password, carry no such word. HF_TOKEN is not the suite's: the trainer
-# downloads gated models with it.
+# audit's work tokens (AUDIT_WORK_*), and the store's database URL and mint's RPC
+# URL, which can hold a password or a key, carry no such word. HF_TOKEN is not
+# the suite's: the trainer downloads gated models with it.
 _SUITE_SECRET = re.compile(
-    r"(ARGUS|AI_AUDIT|AUDIT|CORTEX)_(\w+_)?(TOKEN|SECRET|KEY|PASSWORD|CREDENTIALS?)(_\w+)?|AUDIT_WORK_\w+|CORTEX_PG_URL"
+    r"(ARGUS|AI_AUDIT|AUDIT|CORTEX)_(\w+_)?(TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL|AUTH|WEBHOOK)S?(_\w+)?"
+    r"|AUDIT_WORK_\w+|CORTEX_PG_URL|ARGUS_MINT_RPC_URL"
 )
 
 

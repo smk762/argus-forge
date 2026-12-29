@@ -47,9 +47,10 @@ smk762/argus-forge#74, latest comment).
   non-zero exit from the CLI (smk762/argus-forge#49).
 - `runner.child_env` removes the suite's credentials from the trainer's environment and keeps the rest
   (smk762/argus-forge#49). `runner.is_suite_secret` recognises them by name: a suite prefix (`ARGUS_`, `AI_AUDIT_`,
-  `AUDIT_`, `CORTEX_`) with `TOKEN`, `SECRET`, `KEY`, `PASSWORD` or `CREDENTIAL(S)`, plus `AUDIT_WORK_*` and
-  `CORTEX_PG_URL`. It was a list of names at first, which a new token would have slipped past. An allowlist of
-  trainer variables was not taken: a CLI user's own variables must still reach the run.
+  `AUDIT_`, `CORTEX_`) with `TOKEN`, `SECRET`, `KEY`, `PASSWORD`, `CREDENTIAL`, `AUTH` or `WEBHOOK` (or its plural),
+  plus `AUDIT_WORK_*`, `CORTEX_PG_URL` and `ARGUS_MINT_RPC_URL`. It was a list of names at first, which a new
+  token would have slipped past. An allowlist of trainer variables was not taken: a CLI user's own variables must
+  still reach the run.
 - Forge never calls `argus_cortex.settings.apply()`, so nothing from the suite file reaches `os.environ` or the
   trainer. Run directly on a host, `serve` still reads `ARGUS_GPU_*` and `ARGUS_FORGE_READONLY` from the file through
   cortex (smk762/argus-forge#66).

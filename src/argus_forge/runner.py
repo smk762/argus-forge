@@ -105,9 +105,10 @@ def prepare_run(req: RunRequest) -> tuple[list[str], str]:
     """Validate *req* and return the ``(command, cwd)`` to launch.
 
     Raises :class:`ForgeError` if the trainer has no launcher, if the caller-
-    supplied env contains a blocked key, or if the config has not been forged
-    yet — call this *before* streaming so a caller can surface the failure up
-    front (a 400, a non-zero exit) instead of mid-stream.
+    supplied env contains a blocked key, if the launcher is a link out of the
+    export, or if the config has not been forged yet — call this *before*
+    streaming so a caller can surface the failure up front (a 400, a non-zero
+    exit) instead of mid-stream.
     """
     entrypoint = TRAINER_INFO[req.trainer].entrypoint
     if not entrypoint:
@@ -120,6 +121,8 @@ def prepare_run(req: RunRequest) -> tuple[list[str], str]:
         raise ForgeError(message)
     export_dir = resolve_export_dir(req.export_dir)
     script = export_dir / FORGE_DIR_NAME / req.trainer / entrypoint
+    # The export's contents are untrusted: a link in it must not choose a script from elsewhere on the host.
+    _under(export_dir, f"{FORGE_DIR_NAME}/{req.trainer}/{entrypoint}")
     if not script.is_file():
         raise ForgeError(
             f"no forged config to run at {script} — run `argus-forge config {export_dir} --trainer {req.trainer}` first"
@@ -260,7 +263,7 @@ def snapshot_run_config(req: RunRequest, dest: Path) -> RunLaunch:
     if files is None or copies is None:
         raise ForgeError(f"trainer {req.trainer!r} has no launcher to run (runnable: {', '.join(RUNNABLE_TRAINERS)})")
     export_dir = resolve_export_dir(req.export_dir)
-    src_out = safe_join(export_dir, f"{FORGE_DIR_NAME}/{req.trainer}")
+    src_out = _under(export_dir, f"{FORGE_DIR_NAME}/{req.trainer}")
     dest.mkdir(parents=True, exist_ok=True)
     hashes: dict[str, str] = {}
     for rel in files:

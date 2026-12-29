@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `.txt` with a warning (it returned the file's contents, in a dry run too). A linked `manifest.jsonl` is a 400 there and on `POST /inspect`:
   values from it came back in the answer. Links inside the root, and the CLI, work as before.
   `forge_config`'s `caption_source_root` argument is now `export_root`.
+- `POST /run` answers 400 when `forge/` or `forge/<trainer>` is a symlink out of the export. It was a 500. The linked
+  script was never run.
 - A `POST /config` dry run now warns when the real write would be refused for such a link.
 
 ### Changed

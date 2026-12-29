@@ -201,16 +201,39 @@ async def test_trainer_does_not_inherit_suite_secrets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, secret: str
 ) -> None:
     monkeypatch.setenv(secret, "s3cret")
-    kept = {"FORGE_TEST_VISIBLE": "yes", "HF_TOKEN": "hf", "ARGUS_GPU_BROKER_URL": "http://broker"}
+    kept = {"HF_TOKEN": "hf", "NCCL_DEBUG": "INFO", "SD_SCRIPTS_DIR": "/opt/sd-scripts"}
     for name, value in kept.items():
         monkeypatch.setenv(name, value)
     shown = " ".join(f"{name}=${{{name}:-unset}}" for name in (secret, *kept))
     export = forge_stub(tmp_path, "kohya", f'echo "{shown}"\n')
-    # GPU leasing is not under test: this coordinator grants at once and never dials the broker URL above.
+    # GPU leasing is not under test: this coordinator grants at once.
     req = RunRequest(export_dir=str(export), trainer="kohya")
     events = [ev async for ev in astream_run(req, coordinator=NullCoordinator())]
     expected = " ".join([f"{secret}=unset", *(f"{name}={value}" for name, value in kept.items())])
     assert expected in [e.message for e in events if e.type == "log"]
+
+
+async def test_trainer_inherits_only_the_allowlist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A credential whose name says nothing about it stays with the server: the trainer gets listed names only."""
+    unlisted = ["DATABASE_URL", "NEWSVC_LOGIN", "ARGUS_STORE_DSN", "FORGE_TEST_UNLISTED"]
+    for name in unlisted:
+        monkeypatch.setenv(name, "postgres://u:s3cret@db/argus")
+    export = forge_stub(tmp_path, "kohya", "env\n")
+    req = RunRequest(export_dir=str(export), trainer="kohya")
+    events = [ev async for ev in astream_run(req, coordinator=NullCoordinator())]
+    lines = [e.message or "" for e in events if e.type == "log"]
+    assert any(line.startswith("PATH=") for line in lines)  # `env` ran, with a usable environment
+    assert not [line for line in lines if "s3cret" in line or line.split("=")[0] in unlisted]
+
+
+def test_pass_env_adds_named_variables_but_never_a_suite_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MY_TRAINER_FLAG", "on")
+    monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "s3cret")
+    req = RunRequest(export_dir="/x", trainer="kohya")
+    assert "MY_TRAINER_FLAG" not in child_env(req)
+    env = child_env(req, pass_env=("MY_TRAINER_FLAG", "ARGUS_ADMIN_TOKEN"))
+    assert env["MY_TRAINER_FLAG"] == "on"
+    assert "ARGUS_ADMIN_TOKEN" not in env
 
 
 def test_every_declared_secret_is_kept_from_the_trainer(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -107,6 +107,11 @@ docker run --rm --init --gpus all --shm-size=8g \
   environment: a `POST /run` whose `env` names either is a 400, since they choose the code that runs. `HF_HOME` is refused
   too: `accelerate launch` reads a config file under it that can replace the training script. The CLI's `run --env`
   still takes all three.
+- **The trainer inherits a listed set of variables, not forge's whole environment**: `PATH`, `HOME`, locale, proxies
+  and CA bundles, the loader and Python set-up, `SD_SCRIPTS_DIR` / `DIFFUSERS_SCRIPT`, and the `CUDA_*`, `NCCL_*`,
+  `TORCH_*`, `HF_*`, `ACCELERATE_*`, `WANDB_*` and similar families (`runner.is_trainer_env` is the list). Anything else
+  stays with forge. On the CLI, `argus-forge run --pass-env NAME` passes on one more variable from your shell; a
+  suite credential is refused there too.
 - The base checkpoint downloads from Hugging Face on first run; mount a cache at `.cache/huggingface` in the
   `forge` user's home to keep it across containers (docker-compose.yaml has the `hf-cache` volume with the full
   path, commented out), and `--shm-size` spares the dataloader docker's 64 MB `/dev/shm` default (the compose

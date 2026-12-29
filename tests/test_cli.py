@@ -135,6 +135,27 @@ def test_run_env_flag_still_points_at_a_trainer_checkout(
     assert "at=/my/checkout gpu=7" in result.output
 
 
+def test_run_pass_env_hands_the_trainer_a_named_shell_variable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MY_TRAINER_FLAG", "on")
+    export = forge_stub(tmp_path, "kohya", 'echo "flag=${MY_TRAINER_FLAG:-unset}"\n')
+    args = ["run", str(export), "--trainer", "kohya"]
+    assert "flag=unset" in runner.invoke(app, args).output
+    result = runner.invoke(app, [*args, "--pass-env", "MY_TRAINER_FLAG"])
+    assert result.exit_code == 0, result.output
+    assert "flag=on" in result.output
+
+
+@pytest.mark.parametrize("name", ["ARGUS_ADMIN_TOKEN", "FORGE_TEST_NOT_SET"])
+def test_run_pass_env_refuses_a_suite_secret_or_an_unset_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "s3cret")
+    export = forge_stub(tmp_path, "kohya", "echo ran\n")
+    result = runner.invoke(app, ["run", str(export), "--trainer", "kohya", "--pass-env", name])
+    assert result.exit_code == 1
+    assert name in result.output and "ran\n" not in result.output
+
+
 def test_run_exit_status_mapping() -> None:
     assert _run_exit_status(0, False) == 0
     assert _run_exit_status(3, False) == 3

@@ -13,9 +13,9 @@ A request's env may set only :data:`~argus_forge.models.RUN_ENV_KEYS` (which
 GPU, and whether to download): every loader, shell and interpreter hook is
 refused, and so is anything that chooses the trainer code
 (:data:`~argus_forge.models.TRAINER_SCRIPT_ENV_KEYS`), which only the running
-process's own environment may set. The child inherits the server's environment less
-the suite's own secrets (:func:`is_suite_secret`). This is defence-in-depth, not
-a sandbox.
+process's own environment may set. From that environment the child inherits only the
+variables a trainer uses (:func:`is_trainer_env`), plus those a CLI user names with
+``--pass-env``. This is defence-in-depth, not a sandbox.
 
 The suite settings file (:mod:`argus_cortex.settings`) is read inside this
 process and never copied into ``os.environ`` (forge does not call
@@ -36,7 +36,7 @@ import shutil
 import signal
 import tempfile
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -65,13 +65,44 @@ logger = structlog.get_logger()
 # can't silently break runnability.
 RUNNABLE_TRAINERS: tuple[str, ...] = tuple(t for t, info in TRAINER_INFO.items() if info.entrypoint)
 
-# The suite's own credentials in the server's environment. A trainer script
-# never needs them, and it runs third-party code (sd-scripts, pip packages), so
-# they are dropped from the environment it inherits. Matched by how the suite
-# names a credential, not listed, so a token added later is dropped too. The
-# audit's work tokens (AUDIT_WORK_*), and the store's database URL and mint's RPC
-# URL, which can hold a password or a key, carry no such word. HF_TOKEN is not
-# the suite's: the trainer downloads gated models with it.
+# What the trainer inherits from the environment of the process that runs it. A
+# trainer script runs third-party code (sd-scripts, pip packages), so it gets the
+# variables named here and nothing else: a credential under any other name stays
+# with forge. HF_TOKEN (gated models) and WANDB_API_KEY (its own logging) are the
+# trainer's, and come in through their prefixes.
+_TRAINER_ENV_NAMES: frozenset[str] = (
+    frozenset(
+        {
+            # The process: shell, user, locale, temporary and cache directories.
+            *("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "COLUMNS", "LINES", "TZ", "LANG", "LANGUAGE"),
+            *("TMPDIR", "TMP", "TEMP", "XDG_CACHE_HOME"),
+            # Loader, compiler and Python set-up, as the owner of the process chose it (a request may set none of it).
+            *("LD_LIBRARY_PATH", "LD_PRELOAD", "LIBRARY_PATH", "CPATH", "CC", "CXX", "VIRTUAL_ENV", "PYTHONPATH"),
+            *("PYTHONHOME", "PYTHONUNBUFFERED", "PYTHONIOENCODING", "PYTHONUTF8", "PYTHONWARNINGS", "PYTHONHASHSEED"),
+            *("PYTHONDONTWRITEBYTECODE", "PYTHONNOUSERSITE", "PYTHONFAULTHANDLER"),
+            # Downloads: proxies and CA bundles.
+            *("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy"),
+            *("no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"),
+            # Distributed launch, and libraries with a single knob.
+            *("MASTER_ADDR", "MASTER_PORT", "RANK", "LOCAL_RANK", "WORLD_SIZE", "TOKENIZERS_PARALLELISM"),
+            "BNB_CUDA_VERSION",
+        }
+    )
+    | RUN_ENV_KEYS
+    | TRAINER_SCRIPT_ENV_KEYS
+)
+_TRAINER_ENV_PREFIXES: tuple[str, ...] = (
+    *("LC_", "CONDA_"),
+    *("CUDA_", "NVIDIA_", "NCCL_", "HIP_", "HSA_", "ROCR_"),
+    *("OMP_", "KMP_", "MKL_", "OPENBLAS_", "NUMEXPR_"),
+    *("TORCH_", "PYTORCH_", "HF_", "HUGGINGFACE_", "TRANSFORMERS_", "DIFFUSERS_", "ACCELERATE_", "XFORMERS_"),
+    "WANDB_",
+)
+
+# The suite's own credentials, which even a CLI user's ``--pass-env`` may not
+# hand over. Matched by how the suite names a credential; the audit's work
+# tokens (AUDIT_WORK_*), and the store's database URL and mint's RPC URL, which
+# can hold a password or a key, carry no such word.
 _SUITE_SECRET = re.compile(
     r"(ARGUS|AI_AUDIT|AUDIT|CORTEX)_(\w+_)?(TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL|AUTH|WEBHOOK)S?(_\w+)?"
     r"|AUDIT_WORK_\w+|CORTEX_PG_URL|ARGUS_MINT_RPC_URL"
@@ -83,15 +114,22 @@ def is_suite_secret(name: str) -> bool:
     return _SUITE_SECRET.fullmatch(name) is not None
 
 
-def child_env(req: RunRequest) -> dict[str, str]:
-    """The trainer's environment: the server's own, less the suite's secrets, plus the request's allowed keys.
+def is_trainer_env(name: str) -> bool:
+    """Whether the trainer inherits the variable *name* without being asked to."""
+    return name in _TRAINER_ENV_NAMES or name.startswith(_TRAINER_ENV_PREFIXES)
 
-    :func:`is_suite_secret` names the secrets.
-    The allow-list is enforced here as well as in :func:`prepare_run`, because a
+
+def child_env(req: RunRequest, pass_env: Collection[str] = ()) -> dict[str, str]:
+    """The trainer's environment: what :func:`is_trainer_env` lists from this process's own, plus the request's keys.
+
+    *pass_env* names further variables of this process to pass on: the CLI user's
+    ``--pass-env``, which no request can set. A suite credential
+    (:func:`is_suite_secret`) is not passed on even then.
+    The request's allow-list is enforced here as well as in :func:`prepare_run`, because a
     caller that passes ``resolved=`` to :func:`astream_run` skips that check: a
     request key outside :data:`RUN_ENV_KEYS` never reaches the trainer.
     """
-    base = {k: v for k, v in os.environ.items() if not is_suite_secret(k)}
+    base = {k: v for k, v in os.environ.items() if is_trainer_env(k) or (k in pass_env and not is_suite_secret(k))}
     dropped = sorted(k for k in req.env if k not in RUN_ENV_KEYS)
     if dropped:
         logger.warning("run_env_keys_dropped", keys=dropped)
@@ -501,6 +539,7 @@ async def astream_run(
     run_id: str | None = None,
     resolved: tuple[list[str], str] | None = None,
     coordinator: GpuCoordinator | None = None,
+    pass_env: Collection[str] = (),
 ) -> AsyncIterator[RunEvent]:
     """Launch the forged trainer and yield its lifecycle + log events.
 
@@ -519,6 +558,7 @@ async def astream_run(
     *resolved* is a pre-computed ``(command, cwd)`` (from :func:`prepare_run`,
     or from :func:`snapshot_run_config` on the server) the caller threads in to
     avoid re-validating; the CLI passes None and this function snapshots itself.
+    *pass_env* is the CLI user's ``--pass-env`` (see :func:`child_env`).
     """
     run_id = run_id or new_run_id()
     own_snapshot: Path | None = None
@@ -553,7 +593,7 @@ async def astream_run(
                         run_id=run_id, type="log", message=f"[argus-forge] GPU lease granted via {lease.via}{where}"
                     )
                 oom = False
-                async with contextlib.aclosing(_run_process(command, cwd, child_env(req), run_id)) as events:
+                async with contextlib.aclosing(_run_process(command, cwd, child_env(req, pass_env), run_id)) as events:
                     async for ev in events:
                         if ev.type == "log":
                             oom = oom or any(m in (ev.message or "") for m in _OOM_MARKERS)

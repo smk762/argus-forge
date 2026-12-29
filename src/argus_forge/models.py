@@ -490,7 +490,7 @@ class ForgeResult(BaseModel):
 # and whether it may download. Anything else, loader and interpreter hooks above all
 # (``LD_*``, ``BASH_ENV``, ``ENV``, ``PATH``, ``PYTHON*``), could change what
 # code runs, so ``runner.prepare_run`` refuses it. A CLI user who needs more
-# sets it in their own shell, which the run inherits.
+# sets it in their own shell and names it with ``run --pass-env``.
 RUN_ENV_KEYS: frozenset[str] = frozenset({"CUDA_VISIBLE_DEVICES", "HF_HUB_OFFLINE"})
 
 # Where the trainer checkout lives (each emitted train.sh reads exactly one), and

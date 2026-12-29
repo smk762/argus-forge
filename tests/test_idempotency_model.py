@@ -45,8 +45,8 @@ KEYS = ("key-a", "key-b", "key-c")
 # `env` keys, because only the order inside `env` reaches the fingerprint (the fields come out in the model's order).
 BODIES = (
     {},
-    {"env": {"HF_HOME": "/cache", "HF_HUB_OFFLINE": "1"}},
-    {"env": {"HF_HOME": "/other", "HF_HUB_OFFLINE": "1"}},
+    {"env": {"CUDA_VISIBLE_DEVICES": "0", "HF_HUB_OFFLINE": "1"}},
+    {"env": {"CUDA_VISIBLE_DEVICES": "1", "HF_HUB_OFFLINE": "1"}},
 )
 START_OF_TIME = datetime(2026, 1, 1, tzinfo=UTC)
 

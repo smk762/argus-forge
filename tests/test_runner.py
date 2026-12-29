@@ -9,10 +9,12 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from argus_cortex.gpu import NullCoordinator
 from conftest import forge_stub
 
+from argus_forge.declared import SETTINGS
 from argus_forge.models import ForgeError, RunEvent, RunRequest
-from argus_forge.runner import RUNNABLE_TRAINERS, _open_output_pipe, astream_run, prepare_run
+from argus_forge.runner import RUNNABLE_TRAINERS, _open_output_pipe, astream_run, child_env, prepare_run
 
 
 async def _collect(req: RunRequest, **kw: str) -> list[RunEvent]:
@@ -175,12 +177,41 @@ async def test_disallowed_env_never_reaches_the_trainer_even_when_validation_is_
     assert [e.message for e in events if e.type == "log"] == ["inj=unset gpu=7"]
 
 
-async def test_trainer_does_not_inherit_suite_secrets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ARGUS_GPU_BROKER_TOKEN", "s3cret")
-    monkeypatch.setenv("FORGE_TEST_VISIBLE", "yes")
-    export = forge_stub(tmp_path, "kohya", 'echo "tok=${ARGUS_GPU_BROKER_TOKEN:-unset} vis=$FORGE_TEST_VISIBLE"\n')
-    events = await _collect(RunRequest(export_dir=str(export), trainer="kohya"))
-    assert "tok=unset vis=yes" in [e.message for e in events if e.type == "log"]
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "ARGUS_GPU_BROKER_TOKEN",
+        "ARGUS_ADMIN_TOKEN",
+        "AI_AUDIT_API_TOKEN",
+        "AI_AUDIT_AGENT_TOKEN",
+        "ARGUS_LENS_API_TOKEN",
+        "AUDIT_WORK_OPUS",
+        "CORTEX_S3_SECRET_KEY",
+        "CORTEX_PG_URL",
+    ],
+)
+async def test_trainer_does_not_inherit_suite_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, secret: str
+) -> None:
+    monkeypatch.setenv(secret, "s3cret")
+    kept = {"FORGE_TEST_VISIBLE": "yes", "HF_TOKEN": "hf", "ARGUS_GPU_BROKER_URL": "http://broker"}
+    for name, value in kept.items():
+        monkeypatch.setenv(name, value)
+    shown = " ".join(f"{name}=${{{name}:-unset}}" for name in (secret, *kept))
+    export = forge_stub(tmp_path, "kohya", f'echo "{shown}"\n')
+    # GPU leasing is not under test: this coordinator grants at once and never dials the broker URL above.
+    req = RunRequest(export_dir=str(export), trainer="kohya")
+    events = [ev async for ev in astream_run(req, coordinator=NullCoordinator())]
+    expected = " ".join([f"{secret}=unset", *(f"{name}={value}" for name, value in kept.items())])
+    assert expected in [e.message for e in events if e.type == "log"]
+
+
+def test_every_declared_secret_is_kept_from_the_trainer(monkeypatch: pytest.MonkeyPatch) -> None:
+    declared = {s.name for s in SETTINGS if s.secret}
+    assert declared
+    for name in declared:
+        monkeypatch.setenv(name, "s3cret")
+    assert declared & child_env(RunRequest(export_dir="/x", trainer="kohya")).keys() == set()
 
 
 def test_runnable_trainers_from_entrypoint() -> None:

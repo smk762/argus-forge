@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `POST /run` no longer takes `HF_HOME` in `env` either (a 400, and gone from the wire schema). `accelerate launch`
   reads a config file under it that can replace the training script. Set it in the server's own environment;
   `argus-forge run --env` still accepts it.
+- The trainer no longer inherits any of the suite's credentials. Forge dropped four by name; it now drops every
+  `ARGUS_`, `AI_AUDIT_`, `AUDIT_` and `CORTEX_` variable named as a token, secret, key or password, every
+  `AUDIT_WORK_*`, and `CORTEX_PG_URL`. `HF_TOKEN` still reaches it.
 - On the server, `POST /config` no longer follows a symlink in an export out of `--export-root`. A linked `forge/` or
   `metadata.jsonl` is a 400 (it could overwrite any file forge can write), and the diffusers trainer ignores a linked
   `.txt` with a warning (it returned the file's contents, in a dry run too). A linked `manifest.jsonl` is a 400 there and on `POST /inspect`:

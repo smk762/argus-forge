@@ -45,8 +45,11 @@ smk762/argus-forge#74, latest comment).
 - A request's `env` may set only `models.RUN_ENV_KEYS` (`CUDA_VISIBLE_DEVICES`,
   `HF_HUB_OFFLINE`). `runner.prepare_run` refuses any other key with a `ForgeError`: a 400 from the server, a
   non-zero exit from the CLI (smk762/argus-forge#49).
-- `runner.child_env` removes `runner.SECRET_ENV_KEYS` (`ARGUS_GPU_BROKER_TOKEN`, `ARGUS_ADMIN_TOKEN`,
-  `AI_AUDIT_API_TOKEN`) from the trainer's environment and keeps the rest (smk762/argus-forge#49).
+- `runner.child_env` removes the suite's credentials from the trainer's environment and keeps the rest
+  (smk762/argus-forge#49). `runner.is_suite_secret` recognises them by name: a suite prefix (`ARGUS_`, `AI_AUDIT_`,
+  `AUDIT_`, `CORTEX_`) with `TOKEN`, `SECRET`, `KEY`, `PASSWORD` or `CREDENTIAL(S)`, plus `AUDIT_WORK_*` and
+  `CORTEX_PG_URL`. It was a list of names at first, which a new token would have slipped past. An allowlist of
+  trainer variables was not taken: a CLI user's own variables must still reach the run.
 - Forge never calls `argus_cortex.settings.apply()`, so nothing from the suite file reaches `os.environ` or the
   trainer. Run directly on a host, `serve` still reads `ARGUS_GPU_*` and `ARGUS_FORGE_READONLY` from the file through
   cortex (smk762/argus-forge#66).
@@ -54,7 +57,8 @@ smk762/argus-forge#74, latest comment).
   where needed) through its own environment (smk762/argus-forge#66; commit 4f1bafa).
 - This is a deliberate exception to cortex ADR-0009 for forge (smk762/argus-forge#74, latest comment).
 - Checked by `test_runner::test_prepare_run_rejects_exec_hijacking_env`,
-  `::test_trainer_does_not_inherit_suite_secrets`, `test_server::test_run_blocked_env_is_400`,
+  `::test_trainer_does_not_inherit_suite_secrets`, `::test_every_declared_secret_is_kept_from_the_trainer`,
+  `test_server::test_run_blocked_env_is_400`,
   `test_suite_settings::test_forge_never_applies_the_suite_file_to_the_environment`,
   `::test_trainer_gets_nothing_from_the_suite_file` and `::test_no_compose_file_mounts_the_suite_file`
   (INVARIANTS.md).
@@ -62,7 +66,8 @@ smk762/argus-forge#74, latest comment).
 ## Consequences
 
 - Good: a request cannot hook the loader, shell or interpreter, and trainer code cannot read the suite's tokens from
-  its environment or from disk.
+  its environment or from disk. The environment half holds for credentials named as the suite names them; one under
+  another name is passed on.
 - Bad: forge's container does not get what the shared file gives other containers, such as a rotated token
   reaching a running container (cortex ADR-0009, "Consequences"); its tokens are set in its own environment
   (smk762/argus-forge#66).
@@ -90,4 +95,4 @@ ADR-0009 (smk762/argus-forge#74, latest comment). Otherwise not recorded.
 - argus-cortex `docs/adr/0009-containers-read-a-root-owned-group-readable-suite-file.md`.
 - CLAUDE.md "Facts the code doesn't make obvious"; INVARIANTS.md (env and suite-file rows).
 - `src/argus_forge/models.py` `RUN_ENV_KEYS`; `src/argus_forge/runner.py` `child_env`, `prepare_run`,
-  `SECRET_ENV_KEYS`; `tests/test_suite_settings.py`.
+  `is_suite_secret`; `tests/test_suite_settings.py`.

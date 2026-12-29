@@ -82,7 +82,7 @@ def test_trainer_gets_nothing_from_the_suite_file(tmp_path: Path, monkeypatch: p
 
 def test_forge_never_applies_the_suite_file_to_the_environment() -> None:
     """``settings.apply()`` copies every suite-file value, tokens included, into ``os.environ``, which the
-    trainer inherits (less only :data:`~argus_forge.runner.SECRET_ENV_KEYS`). Forge must not call it."""
+    trainer inherits (less only :func:`~argus_forge.runner.is_suite_secret` names). Forge must not call it."""
     offenders = []
     for path in sorted(SRC.rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):

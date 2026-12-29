@@ -416,8 +416,25 @@ def create_app(
     ADR-0012). Not passed, the app cannot know its bind (an embedder, a direct
     ``uvicorn``), so it is closed: cortex's default.
     """
+    raw_root = export_root or EXPORT_ROOT.get()
+    root = Path(raw_root) if raw_root else None
+    # Resolved once: it cannot change for the life of the app, and doing it per
+    # request would put a realpath walk on the event loop (including on /health,
+    # which a liveness probe hits constantly). A root that cannot be resolved at
+    # all — a symlink loop, an unreadable parent — leaves the API closed rather
+    # than raising out of /health.
+    resolved_root: Path | None = None
+    root_error: str | None = None
+    if root is None:
+        root_error = f"no export root configured (set {ARGUS_ROOT_ENV} or pass --export-root)"
+    else:
+        try:
+            resolved_root = root.resolve()
+        except (ValueError, OSError, RuntimeError):
+            root_error = f"export root cannot be resolved: {raw_root}"
+
     raw_state = state_dir or STATE_DIR.get() or None
-    registry = JobRegistry(Path(raw_state) if raw_state else None)
+    registry = JobRegistry(Path(raw_state) if raw_state else None, export_root=resolved_root)
     idempotency = IdempotencyStore(
         Path(raw_state) if raw_state else None,
         retention_s=idempotency_retention_s if idempotency_retention_s is not None else env_retention_s(),
@@ -508,23 +525,6 @@ def create_app(
             # Idempotent-Replayed tells a retrying POST /run it got an earlier run back.
             expose_headers=["X-Training-Run-Id", REPLAYED_HEADER],
         )
-
-    raw_root = export_root or EXPORT_ROOT.get()
-    root = Path(raw_root) if raw_root else None
-    # Resolved once: it cannot change for the life of the app, and doing it per
-    # request would put a realpath walk on the event loop (including on /health,
-    # which a liveness probe hits constantly). A root that cannot be resolved at
-    # all — a symlink loop, an unreadable parent — leaves the API closed rather
-    # than raising out of /health.
-    resolved_root: Path | None = None
-    root_error: str | None = None
-    if root is None:
-        root_error = f"no export root configured (set {ARGUS_ROOT_ENV} or pass --export-root)"
-    else:
-        try:
-            resolved_root = root.resolve()
-        except (ValueError, OSError, RuntimeError):
-            root_error = f"export root cannot be resolved: {raw_root}"
 
     # What /health advertises. Two things it must NOT do: claim a root that no
     # request can actually use, and hand back a spelling that defeats path_map.

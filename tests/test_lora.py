@@ -576,3 +576,56 @@ def test_delete_does_not_lose_to_an_in_flight_save(tmp_path: Path, monkeypatch: 
     assert not thread.is_alive() and not deleter.is_alive()
     assert errors == []
     assert store.load() == []
+
+
+def test_lora_artifact_refuses_paths_outside_export_root(tmp_path: Path) -> None:
+    root = tmp_path / "exports"
+    root.mkdir()
+    outside = tmp_path / "secret"
+    outside.mkdir()
+    secret = outside / "key.safetensors"
+    secret.write_bytes(b"secret-material")
+
+    export = forge_stub(root, "kohya", "true\n")
+    (export / FORGE_DIR_NAME / "kohya" / "config.toml").write_text(
+        f'output_dir = "{outside}"\noutput_name = "key"\n', encoding="utf-8"
+    )
+    with pytest.raises(ForgeError, match="escapes the export root"):
+        lora_artifact(RunRequest(export_dir=str(export), trainer="kohya"), export_root=root)
+
+    # A symlink inside the export pointing outside the root is also refused.
+    link_dir = export / FORGE_DIR_NAME / "kohya" / "output"
+    link_dir.mkdir(parents=True)
+    (link_dir / "linked.safetensors").symlink_to(secret)
+    (export / FORGE_DIR_NAME / "kohya" / "config.toml").write_text(
+        f'output_dir = "{link_dir}"\noutput_name = "linked"\n', encoding="utf-8"
+    )
+    with pytest.raises(ForgeError, match="escapes the export root"):
+        lora_artifact(RunRequest(export_dir=str(export), trainer="kohya"), export_root=root)
+
+
+def test_server_run_does_not_hash_lora_outside_export_root(tmp_path: Path) -> None:
+    """GET /run/{id}/lora must not act as a hash oracle for files outside --export-root."""
+    root = tmp_path / "exports"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.safetensors").write_bytes(b"do-not-hash")
+
+    export = forge_stub(root, "kohya", "exit 0\n")
+    (export / FORGE_DIR_NAME / "kohya" / "config.toml").write_text(
+        f'output_dir = "{outside}"\noutput_name = "secret"\n', encoding="utf-8"
+    )
+    with TestClient(create_app(host="127.0.0.1", export_root=str(root))) as client:
+        started = client.post("/run", json={"export_dir": str(export), "trainer": "kohya"})
+        assert started.status_code == 202
+        run_id = started.json()["run_id"]
+        for _ in range(200):
+            state = client.get(f"/run/{run_id}").json()
+            if state["status"] != "running":
+                break
+            time.sleep(0.05)
+        assert state["status"] == "succeeded"
+        assert state["lora"] is None
+        assert "escapes the export root" in (state["message"] or "")
+        assert client.get(f"/run/{run_id}/lora").status_code == 404

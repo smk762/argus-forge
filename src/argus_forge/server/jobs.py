@@ -201,7 +201,14 @@ class Job:
     and the set of viewers whose cursors read out of that buffer."""
 
     def __init__(
-        self, run_id: str, req: RunRequest, command: list[str], cwd: str, store: RunStore | None = None
+        self,
+        run_id: str,
+        req: RunRequest,
+        command: list[str],
+        cwd: str,
+        store: RunStore | None = None,
+        *,
+        export_root: Path | None = None,
     ) -> None:
         self.run_id = run_id
         self.req = req
@@ -210,6 +217,7 @@ class Job:
         # The resolved absolute export dir, matching DatasetInfo/ForgeResult (and
         # what command/cwd derive from) rather than the raw request spelling.
         self.export_dir = str(resolve_export_dir(req.export_dir))
+        self._export_root = export_root
         self.status: RunStatus = "running"
         self.returncode: int | None = None
         self.message: str | None = None
@@ -469,7 +477,9 @@ class Job:
         trainer is already gone. Waiting the hash out keeps ``succeeded`` and
         the artifact together, which a poller reads as one ``RunState``.
         """
-        hash_task = asyncio.create_task(asyncio.to_thread(lora_artifact, self.req, config_dir=self.config_dir))
+        hash_task = asyncio.create_task(
+            asyncio.to_thread(lora_artifact, self.req, config_dir=self.config_dir, export_root=self._export_root)
+        )
         while not hash_task.done():
             try:
                 await asyncio.wait({hash_task})
@@ -528,12 +538,13 @@ class Job:
 class JobRegistry:
     """Runs keyed by run_id, with bounded retention of finished ones."""
 
-    def __init__(self, state_dir: Path | None = None) -> None:
+    def __init__(self, state_dir: Path | None = None, *, export_root: Path | None = None) -> None:
         """*state_dir* keeps run records across restarts (see :class:`RunStore`); None keeps them in memory only.
 
         Loads the saved records (blocking, so call it at startup, not per request).
         """
         self._jobs: dict[str, Job] = {}
+        self._export_root = export_root
         self._store = RunStore(state_dir) if state_dir is not None else None
         if self._store is not None:
             for state in sorted(self._store.load(), key=lambda st: st.started_at):
@@ -565,7 +576,7 @@ class JobRegistry:
             elif config_dir.is_dir():
                 shutil.rmtree(config_dir, ignore_errors=True)
             raise
-        job = Job(run_id, req, launch.command, launch.cwd, self._store)
+        job = Job(run_id, req, launch.command, launch.cwd, self._store, export_root=self._export_root)
         job.config_sha256 = launch.config_sha256
         job.config_dir = launch.config_dir
         job._snapshot_tmp = snapshot_tmp

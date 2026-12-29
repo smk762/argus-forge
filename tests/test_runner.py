@@ -12,7 +12,7 @@ import pytest
 from conftest import forge_stub
 
 from argus_forge.models import ForgeError, RunEvent, RunRequest
-from argus_forge.runner import RUNNABLE_TRAINERS, astream_run, prepare_run
+from argus_forge.runner import RUNNABLE_TRAINERS, _open_output_pipe, astream_run, prepare_run
 
 
 async def _collect(req: RunRequest, **kw: str) -> list[RunEvent]:
@@ -241,6 +241,50 @@ async def test_a_finished_leader_does_not_leave_its_group_running(
     events = await asyncio.wait_for(_collect(RunRequest(export_dir=str(export), trainer="kohya")), timeout=20)
     assert events[-1].type == "exit" and events[-1].returncode == 0
     assert await _gone(mark), "the worker was orphaned because the leader had already exited"
+
+
+async def test_cancel_during_connect_read_pipe_does_not_close_the_transport_fd(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancellation while the read pipe is connecting must leave the fd to the transport."""
+    opened: list[object] = []
+    real_fdopen = os.fdopen
+
+    def spy_fdopen(fd: int, *args: object, **kwargs: object) -> object:
+        handle = real_fdopen(fd, *args, **kwargs)
+        opened.append(handle)
+        return handle
+
+    monkeypatch.setattr(os, "fdopen", spy_fdopen)
+    loop = asyncio.get_running_loop()
+    real_connect = loop.connect_read_pipe
+
+    async def hang_after_transport(factory: object, pipe: object) -> object:
+        protocol = factory()  # type: ignore[operator]
+        waiter = loop.create_future()
+        transport = loop._make_read_pipe_transport(pipe, protocol, waiter)  # type: ignore[attr-defined]
+        try:
+            await asyncio.Future()
+        except BaseException:
+            # Leave the transport open: the assertion is about _open_output_pipe,
+            # not about the transport's own deferred close.
+            hang_after_transport.transport = transport  # type: ignore[attr-defined]
+            raise
+        return await real_connect(factory, pipe)
+
+    monkeypatch.setattr(loop, "connect_read_pipe", hang_after_transport)
+    task = asyncio.create_task(_open_output_pipe())
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert opened, "the read end should have been opened"
+    read_end = opened[0]
+    # Closing here races the transport's deferred close and can drop a reused fd.
+    assert not read_end.closed  # type: ignore[attr-defined]
+    hang_after_transport.transport.close()  # type: ignore[attr-defined]
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
 
 
 async def test_a_second_cancellation_during_the_grace_still_sigkills() -> None:

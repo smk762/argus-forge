@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from argus_forge.core import forge_config
 from argus_forge.manifest import FORGE_DIR_NAME
-from argus_forge.models import ForgeRequest, RunRequest
+from argus_forge.models import ForgeError, ForgeRequest, RunRequest
 from argus_forge.runner import _replace_in_shell, snapshot_run_config
 from argus_forge.server import create_app, jobs
 
@@ -149,6 +149,25 @@ def test_an_edited_launcher_hands_the_trainer_the_snapshot_path(tmp_path: Path, 
     seen = subprocess.run(launch.command, capture_output=True, text=True, check=True, timeout=10).stdout.splitlines()
     prefix = "--config_file=" if "--config_file=" in arg else ""
     assert seen == [f"{prefix}{dest / 'config.toml'}", "end"]
+
+
+def test_ansi_c_quoting_keeps_an_escaped_quote_inside_the_string() -> None:
+    """bash's $'\\'' is a closed ANSI-C string; a later ref is unquoted."""
+    text = r"echo $'\'' $HERE/config.toml"
+    got = _replace_in_shell(text, ("$HERE/config.toml",), "/snap dir/config.toml")
+    assert got == r"echo $'\'' '/snap dir/config.toml'"
+
+
+def test_retarget_refuses_a_launcher_form_it_cannot_rewrite(tmp_path: Path) -> None:
+    export = forge_stub(tmp_path, "kohya", "")
+    out = export / FORGE_DIR_NAME / "kohya"
+    (out / "train.sh").write_text(
+        '#!/usr/bin/env bash\nDIR="$HERE"\naccelerate launch sdxl_train_network.py --config_file "$DIR/config.toml"\n',
+        encoding="utf-8",
+    )
+    dest = tmp_path / "snap"
+    with pytest.raises(ForgeError, match="could not retarget config.toml"):
+        snapshot_run_config(RunRequest(export_dir=str(export), trainer="kohya"), dest)
 
 
 def test_run_reports_config_sha256_on_start_and_poll(tmp_path: Path) -> None:

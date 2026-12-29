@@ -570,18 +570,19 @@ class JobRegistry:
             config_dir = Path(snapshot_tmp.name)
         try:
             launch = snapshot_run_config(req, config_dir)
+            job = Job(run_id, req, launch.command, launch.cwd, self._store, export_root=self._export_root)
+            job.config_sha256 = launch.config_sha256
+            job.config_dir = launch.config_dir
+            job._snapshot_tmp = snapshot_tmp
+            job.save()  # so a restart mid-run knows the run existed
+            job._task = asyncio.create_task(job._drive())
         except Exception:
+            # Nothing will own the config copies (or the saved record) of a run that never started.
             if snapshot_tmp is not None:
                 snapshot_tmp.cleanup()
-            elif config_dir.is_dir():
-                shutil.rmtree(config_dir, ignore_errors=True)
+            if self._store is not None:
+                self._store.delete(run_id)
             raise
-        job = Job(run_id, req, launch.command, launch.cwd, self._store, export_root=self._export_root)
-        job.config_sha256 = launch.config_sha256
-        job.config_dir = launch.config_dir
-        job._snapshot_tmp = snapshot_tmp
-        job.save()  # so a restart mid-run knows the run existed
-        job._task = asyncio.create_task(job._drive())
         self._jobs[job.run_id] = job
         self._evict()
         return job

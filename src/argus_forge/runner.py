@@ -14,7 +14,7 @@ GPU, and whether to download): every loader, shell and interpreter hook is
 refused, and so is anything that chooses the trainer code
 (:data:`~argus_forge.models.TRAINER_SCRIPT_ENV_KEYS`), which only the running
 process's own environment may set. The child inherits the server's environment less
-the suite's own secrets (:data:`SECRET_ENV_KEYS`). This is defence-in-depth, not
+the suite's own secrets (:func:`is_suite_secret`). This is defence-in-depth, not
 a sandbox.
 
 The suite settings file (:mod:`argus_cortex.settings`) is read inside this
@@ -49,7 +49,6 @@ from argus_forge import gpu
 from argus_forge.emitters import LORA_LOCATORS, TRAINER_INFO
 from argus_forge.manifest import FORGE_DIR_NAME, resolve_export_dir
 from argus_forge.models import (
-    API_TOKEN_ENV,
     RUN_ENV_KEYS,
     TRAINER_SCRIPT_ENV_KEYS,
     ForgeError,
@@ -68,20 +67,31 @@ RUNNABLE_TRAINERS: tuple[str, ...] = tuple(t for t, info in TRAINER_INFO.items()
 
 # The suite's own credentials in the server's environment. A trainer script
 # never needs them, and it runs third-party code (sd-scripts, pip packages), so
-# they are dropped from the environment it inherits.
-SECRET_ENV_KEYS: frozenset[str] = frozenset(
-    {"ARGUS_GPU_BROKER_TOKEN", "ARGUS_ADMIN_TOKEN", "AI_AUDIT_API_TOKEN", API_TOKEN_ENV}
+# they are dropped from the environment it inherits. Matched by how the suite
+# names a credential, not listed, so a token added later is dropped too. The
+# audit's work tokens (AUDIT_WORK_*), and the store's database URL and mint's RPC
+# URL, which can hold a password or a key, carry no such word. HF_TOKEN is not
+# the suite's: the trainer downloads gated models with it.
+_SUITE_SECRET = re.compile(
+    r"(ARGUS|AI_AUDIT|AUDIT|CORTEX)_(\w+_)?(TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL|AUTH|WEBHOOK)S?(_\w+)?"
+    r"|AUDIT_WORK_\w+|CORTEX_PG_URL|ARGUS_MINT_RPC_URL"
 )
 
 
-def child_env(req: RunRequest) -> dict[str, str]:
-    """The trainer's environment: the server's own, less :data:`SECRET_ENV_KEYS`, plus the request's allowed keys.
+def is_suite_secret(name: str) -> bool:
+    """Whether the variable *name* holds one of the suite's own credentials."""
+    return _SUITE_SECRET.fullmatch(name) is not None
 
+
+def child_env(req: RunRequest) -> dict[str, str]:
+    """The trainer's environment: the server's own, less the suite's secrets, plus the request's allowed keys.
+
+    :func:`is_suite_secret` names the secrets.
     The allow-list is enforced here as well as in :func:`prepare_run`, because a
     caller that passes ``resolved=`` to :func:`astream_run` skips that check: a
     request key outside :data:`RUN_ENV_KEYS` never reaches the trainer.
     """
-    base = {k: v for k, v in os.environ.items() if k not in SECRET_ENV_KEYS}
+    base = {k: v for k, v in os.environ.items() if not is_suite_secret(k)}
     dropped = sorted(k for k in req.env if k not in RUN_ENV_KEYS)
     if dropped:
         logger.warning("run_env_keys_dropped", keys=dropped)

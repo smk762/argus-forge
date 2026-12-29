@@ -57,7 +57,7 @@ default; write routes need a service token off loopback"): `server.DEFAULT_BIND`
 - The variable is `ARGUS_FORGE_API_TOKEN` (`peers.peer_token_env("forge")`), read through cortex's settings on every
   request, so the suite file works on a host and rotation needs no restart. Forge declares no `Setting`s, so it is
   passed by name.
-- The trainer never sees it: `runner.SECRET_ENV_KEYS` drops it from the trainer's environment (ADR-0003).
+- The trainer never sees it: `runner.child_env` drops it from the trainer's environment (ADR-0003).
 - Demo-safe mode ([ADR-0002](0002-demo-safe-mode-refuses-run-before-validating-and-fails-safe.md)) and the
   cross-site `WriteGuard` stay as they are. Both are middleware, so they answer before the token check: a demo host
   still refuses `/run` with `403` to a caller holding the token.

@@ -226,11 +226,10 @@ def _retarget_kohya_launcher(script: Path, src_out: Path, dest: Path) -> None:
         text = rewritten
         leftover = [ref for ref in refs if ref in text]
         mentioned = any(ref in original for ref in refs)
-        unmatched = re.search(rf"\$\{{?[A-Za-z_][A-Za-z0-9_]*\}}?/{re.escape(name)}", original)
-        unknown_var = (
-            unmatched is not None
-            and unmatched.group(0) not in (f"$HERE/{name}", f"${{HERE}}/{name}")
-            and path not in text
+        allowed = {f"$HERE/{name}", f"${{HERE}}/{name}"}
+        unknown_var = any(
+            match.group(0) not in allowed
+            for match in re.finditer(rf"\$\{{?[A-Za-z_][A-Za-z0-9_]*\}}?/{re.escape(name)}", text)
         )
         if leftover or (mentioned and replaced == 0) or unknown_var:
             raise ForgeError(f"could not retarget {name} in {script.name}: the launcher still names the export copy")

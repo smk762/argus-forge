@@ -170,6 +170,21 @@ def test_retarget_refuses_a_launcher_form_it_cannot_rewrite(tmp_path: Path) -> N
         snapshot_run_config(RunRequest(export_dir=str(export), trainer="kohya"), dest)
 
 
+def test_retarget_refuses_a_later_unmatched_variable_ref(tmp_path: Path) -> None:
+    export = forge_stub(tmp_path, "kohya", "")
+    out = export / FORGE_DIR_NAME / "kohya"
+    (out / "train.sh").write_text(
+        "#!/usr/bin/env bash\n"
+        'HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\n'
+        'accelerate launch sdxl_train_network.py --config_file "$HERE/config.toml" '
+        '--dataset_config "$DATA/config.toml"\n',
+        encoding="utf-8",
+    )
+    dest = tmp_path / "snap"
+    with pytest.raises(ForgeError, match="could not retarget config.toml"):
+        snapshot_run_config(RunRequest(export_dir=str(export), trainer="kohya"), dest)
+
+
 def test_run_reports_config_sha256_on_start_and_poll(tmp_path: Path) -> None:
     export = forge_stub(tmp_path, "kohya", "echo hi\n")
     with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:

@@ -272,6 +272,13 @@ def test_manifest_bad_row_reports_line(tmp_path: Path) -> None:
         read_manifest(path)
 
 
+def test_manifest_undecodable_bytes_raises_forge_error_with_line(tmp_path: Path) -> None:
+    path = tmp_path / "manifest.jsonl"
+    path.write_bytes(b'{"manifest_version": "1.0", "rel_path": "a.png", "abs_path": "/a.png"}\n\xff\xfe\n')
+    with pytest.raises(ForgeError, match="manifest.jsonl:2: unreadable manifest row"):
+        read_manifest(path)
+
+
 def test_find_images_skips_forge_output_and_dotdirs(export_factory: ExportFactory) -> None:
     export = export_factory(n=4)
     (export / "forge" / "kohya").mkdir(parents=True)

@@ -11,11 +11,15 @@ tags: [security, runner, settings, containers]
 
 ## Context and problem
 
-`POST /run` runs a forged `train.sh` as forge's own user, in forge's own container, with no auth (CLAUDE.md "Facts the
-code doesn't make obvious"). A request's `env` was filtered by a blocklist (`BASH_ENV`, `ENV`, `LD_PRELOAD`,
-`LD_AUDIT`, `PATH`) that let through `LD_LIBRARY_PATH`, `PYTHONPATH`, `PYTHONSTARTUP`, `DYLD_*`, `SHELLOPTS`/`PS4` and
-others, each of which changes what code runs (smk762/argus-forge#49). The trainer also inherited the server's whole
-environment, including the suite's tokens (smk762/argus-forge#49).
+`POST /run` runs a forged `train.sh` as forge's own user, in forge's own container (CLAUDE.md "Facts the code doesn't
+make obvious"). When this was decided the route had no auth, so it was unauthenticated code execution for anyone who
+could reach the port. This ADR never closed that: it limits what a run inherits, not who may start one.
+[ADR-0011](0011-require-a-service-token-for-every-write-route-off-loopback.md) does, with a service token on every
+write route; a loopback-bound server with no token set still runs open.
+
+A request's `env` was filtered by a blocklist (`BASH_ENV`, `ENV`, `LD_PRELOAD`, `LD_AUDIT`, `PATH`) that let through
+`LD_LIBRARY_PATH`, `PYTHONPATH`, `PYTHONSTARTUP`, `DYLD_*`, `SHELLOPTS`/`PS4` and others, each of which changes what
+code runs (smk762/argus-forge#49). The trainer also inherited the server's whole environment, including the suite's tokens (smk762/argus-forge#49).
 
 The suite settings file holds those tokens too. Cortex ADR-0009 has containers read it from a read-only `/etc/argus`
 directory mount with `group_add`. In forge the trainer shares the container and runs arbitrary `train.sh`, so a

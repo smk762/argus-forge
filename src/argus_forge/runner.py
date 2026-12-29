@@ -284,15 +284,19 @@ def snapshot_run_config(req: RunRequest, dest: Path) -> RunLaunch:
     return RunLaunch(command=["bash", str(dest / "train.sh")], cwd=cwd, config_sha256=hashes, config_dir=dest)
 
 
-def lora_artifact(req: RunRequest, *, config_dir: Path | None = None) -> RunArtifact:
+def lora_artifact(req: RunRequest, *, config_dir: Path | None = None, export_root: Path | None = None) -> RunArtifact:
     """The LoRA a finished run of *req* left behind: where, its sha256 and size.
 
     The location is read from the config forged for ``req.trainer`` (see
     :data:`~argus_forge.emitters.LORA_LOCATORS`), i.e. the same file the trainer
     read. *config_dir* is the run's snapshot of that config when the run bound
-    one; otherwise the export's ``forge/<trainer>`` directory. Blocking (it
-    hashes a file of hundreds of MB), so async callers hop to a thread. Raises
-    :class:`ForgeError` when the config names no output or the file is not there.
+    one; otherwise the export's ``forge/<trainer>`` directory. When *export_root*
+    is set (every server call), the resolved output path must stay under it so
+    a forged config cannot turn ``GET /run/{id}/lora`` into an arbitrary-file
+    hash oracle; symlinks pointing outside *export_root* are refused. Blocking
+    (it hashes a file of hundreds of MB), so async callers hop to a thread.
+    Raises :class:`ForgeError` when the config names no output, the output
+    escapes *export_root*, or the file is not there.
     """
     locate = LORA_LOCATORS.get(req.trainer)
     if locate is None:
@@ -302,9 +306,15 @@ def lora_artifact(req: RunRequest, *, config_dir: Path | None = None) -> RunArti
     if not path.is_absolute():
         # Relative to the trainer's own cwd (its checkout), which forge doesn't know.
         raise ForgeError(f"the forged config names a relative LoRA output ({path}); forge cannot tell where it is")
+    target = path
+    if export_root is not None:
+        try:
+            target = safe_join(export_root, path, allow_absolute=True)
+        except PathRefused as exc:
+            raise ForgeError(f"the forged config's LoRA output ({path}) escapes the export root") from exc
     try:
-        digest = sha256_file(path)
-        size = path.stat().st_size
+        digest = sha256_file(target)
+        size = target.stat().st_size
     except FileNotFoundError as exc:
         raise ForgeError(f"no LoRA at {path}, where the forged config says the trainer writes it") from exc
     except OSError as exc:

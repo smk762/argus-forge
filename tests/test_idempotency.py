@@ -307,3 +307,10 @@ def test_a_key_record_is_fsynced_before_its_rename_and_the_rename_after(
     store.save(record)
     assert calls == ["fsync-file", "replace", "fsync-dir"]
     assert IdempotencyStore(tmp_path).get(key_hash("k")) == record
+
+
+def test_key_hash_handles_non_ascii_keys() -> None:
+    import hashlib
+
+    assert key_hash("café") == hashlib.sha256("café".encode()).hexdigest()
+    assert key_hash("ascii-key") == hashlib.sha256(b"ascii-key").hexdigest()

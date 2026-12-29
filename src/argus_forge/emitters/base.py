@@ -66,6 +66,9 @@ class EmitContext:
     # (container path -> host path), longest prefix wins. Keys/values arrive
     # normalized from core.resolve_path_map. See ForgeRequest.path_map.
     path_map: dict[str, str] = field(default_factory=dict)
+    # Files an emitter reads must resolve inside this root (the server's export
+    # root); None is unconstrained, for the CLI. See core.forge_config.
+    read_root: Path | None = None
     # How many mapped() calls matched a path_map prefix — path_note() uses this
     # to avoid claiming a remap happened when no prefix ever matched.
     map_hits: int = field(default=0, init=False)

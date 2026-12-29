@@ -93,15 +93,15 @@ def test_snapshot_hashes_the_copied_bytes_when_the_export_changes_during_copy(
     assert export / "forge/kohya/config.toml" not in hashed
 
 
-def test_replace_in_shell_matches_the_longest_overlapping_ref() -> None:
+def test_replace_in_shell_matches_the_longest_overlapping_ref(tmp_path: Path) -> None:
     """A shorter placeholder must not consume a longer name that starts with it.
 
     First-match scanning, and a refs tuple that lists the short name first,
     turned ``$DATA_DIR`` into the quoted path plus a literal ``_DIR``.
     """
-    path = "/tmp/data dir"
+    path = str(tmp_path / "data dir")
     text = "echo $DATA_DIR $DATA"
-    quoted = "'/tmp/data dir'"
+    quoted = f"'{path}'"
     want = f"echo {quoted} {quoted}"
     # Shorter name first — the order that used to win and leave a literal suffix.
     assert _replace_in_shell(text, ("$DATA", "$DATA_DIR"), path) == want

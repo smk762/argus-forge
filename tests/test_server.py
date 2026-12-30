@@ -125,6 +125,19 @@ def test_run_starts_and_returns_run_id(client: TestClient, tmp_path: Path) -> No
     assert body["status"] in {"running", "succeeded"}
 
 
+def test_an_anonymous_run_never_executes_the_forged_script(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """POST /run is code execution on the host: without the service token the script must not start (ADR-0011)."""
+    monkeypatch.setenv("ARGUS_FORGE_API_TOKEN", "forge-test-token-not-real")
+    marker = tmp_path / "ran"
+    export = forge_stub(tmp_path, "kohya", f"touch '{marker}'\n")
+    with TestClient(create_app(export_root=str(tmp_path))) as c:
+        resp = c.post("/run", json={"export_dir": str(export), "trainer": "kohya"})
+        if resp.is_success:  # it started: let it end, so the marker says whether it ran
+            _wait_terminal(c, resp.json()["run_id"])
+    assert not marker.exists(), "an anonymous request ran the forged script"
+    assert resp.status_code == 401
+
+
 def test_run_missing_config_is_400(client: TestClient, tmp_path: Path) -> None:
     export = tmp_path / "exp"
     export.mkdir()

@@ -209,6 +209,8 @@ def test_schema_write_and_check(tmp_path: Path) -> None:
                 accepted.append(category)
         assert sorted(profile[branch]["properties"]["target_category"]["enum"]) == sorted(accepted)
     assert runner.invoke(app, ["schema", "--output", str(out), "--check"]).exit_code == 0
+    config_sha256 = schema["$defs"]["RunState"]["properties"]["config_sha256"]
+    assert "per-file" in config_sha256.get("description", "").lower()
     out.write_text("{}")
     assert runner.invoke(app, ["schema", "--output", str(out), "--check"]).exit_code == 1
 

@@ -608,7 +608,14 @@ class RunState(BaseModel):
     # to the export (e.g. {"forge/kohya/config.toml": "<hex>",
     # "forge/kohya/dataset.toml": "<hex>"}), hashed at launch from the copies
     # the trainer reads. None on a record saved before this field existed.
-    config_sha256: dict[str, str] | None = None
+    config_sha256: dict[str, str] | None = Field(
+        default=None,
+        description=(
+            "Per-file SHA-256 hex digest map of the config files the trainer was launched with, "
+            "keyed by path relative to the export (e.g. {'forge/kohya/config.toml': '<hex>'}). "
+            "Null on a record saved before this field existed."
+        ),
+    )
 
 
 # The machine-readable ``code`` on POST /run's one-active-run 409, so a client

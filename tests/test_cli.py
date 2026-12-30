@@ -150,6 +150,7 @@ def test_run_pass_env_refuses_a_suite_secret_or_an_unset_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "s3cret")
+    monkeypatch.delenv(name, raising=False)
     export = forge_stub(tmp_path, "kohya", "echo ran\n")
     result = runner.invoke(app, ["run", str(export), "--trainer", "kohya", "--pass-env", name])
     assert result.exit_code == 1

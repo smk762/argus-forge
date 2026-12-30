@@ -20,6 +20,7 @@ from argus_forge.heuristics import apply_overrides
 from argus_forge.manifest import (
     FORGE_DIR_NAME,
     caption_path,
+    caption_sidecar_collisions,
     exported_collisions,
     resolve_export_dir,
     resolve_rows,
@@ -110,10 +111,11 @@ def collect_captions(
     argus-lens captions the manifest's ``abs_path`` entries, so sidecars land
     beside the originals — not beside the exported copies trainers read. This
     closes that gap. Existing sidecars in the export are never overwritten,
-    and files in *skip* (basename collisions — see :func:`exported_collisions`)
-    are left uncaptioned rather than paired with a caption that may describe
-    different pixels. *resolved* is :func:`resolve_rows` output, passable to
-    avoid re-stat()ing every row.
+    and files in *skip* (basename collisions — see :func:`exported_collisions`
+    — and stem collisions that share one ``.txt`` — see
+    :func:`caption_sidecar_collisions`) are left uncaptioned rather than
+    paired with a caption that may describe different pixels. *resolved* is
+    :func:`resolve_rows` output, passable to avoid re-stat()ing every row.
 
     ``abs_path`` is manifest-supplied, so on a server it is exactly as untrusted
     as the request that named the export dir: *source_root* fences it, and a
@@ -147,7 +149,8 @@ def collect_captions(
         if not src_caption.is_file():
             continue
         dest_caption = caption_path(dest_img)
-        if dest_caption.exists():
+        # A dangling link doesn't "exist", but copying onto it would create its target, wherever that is.
+        if dest_caption.exists() or dest_caption.is_symlink():
             continue
         if not dry_run:
             shutil.copy2(src_caption, dest_caption)
@@ -155,11 +158,13 @@ def collect_captions(
     return copied, refused
 
 
-def forge_config(req: ForgeRequest, *, caption_source_root: str | None = None) -> ForgeResult:
+def forge_config(req: ForgeRequest, *, export_root: str | None = None) -> ForgeResult:
     """Render (and unless ``dry_run``, write) trainer configs for an export dir.
 
-    *caption_source_root* fences the manifest's ``abs_path`` caption sources (see
-    :func:`collect_captions`). It is a caller-side argument rather than a request
+    *export_root* fences what the export's own contents can point at: the
+    manifest itself, its ``abs_path`` caption sources (see :func:`collect_captions`), a
+    ``.txt`` sidecar an emitter inlines, and the files written here. A symlink
+    out of it is not followed. It is a caller-side argument rather than a request
     field precisely because it is a security boundary: the server passes its
     export root, the CLI passes None (unconstrained — it is the operator's own
     shell), and no HTTP caller can name it and thereby widen its own fence.
@@ -169,10 +174,11 @@ def forge_config(req: ForgeRequest, *, caption_source_root: str | None = None) -
         raise ForgeError(f"unknown trainer: {req.trainer} (expected one of {', '.join(EMITTERS)})")
 
     path_map = resolve_path_map(req.path_map)
+    root = Path(export_root) if export_root else None
 
     # One scan up front; reuse its resolved list and image list below instead of
     # re-walking the tree and re-stat()ing every row.
-    info, rows, resolved, images = scan_export(export_dir, category=req.category)
+    info, rows, resolved, images = scan_export(export_dir, category=req.category, export_root=root)
     if info.image_count == 0:
         raise ForgeError(f"no images found under {export_dir} (supported: {', '.join(sorted(SUPPORTED_EXTS))})")
 
@@ -204,6 +210,28 @@ def forge_config(req: ForgeRequest, *, caption_source_root: str | None = None) -
         note += "); re-export so selections land at distinct paths (argus-curator 2.x de-collides shared basenames; a 1.x export can preserve folder structure)"
         warnings.append(note)
 
+    sidecar_collisions = caption_sidecar_collisions(resolved)
+    skip_captions = set(collisions)
+    for sidecar, colliding_images in sorted(sidecar_collisions.items()):
+        skip_captions.update(colliding_images)
+        shown_images = []
+        for dest in colliding_images:
+            try:
+                shown_images.append(str(dest.relative_to(export_dir)))
+            except ValueError:
+                shown_images.append(str(dest))
+        try:
+            shown_sidecar = str(sidecar.relative_to(export_dir))
+        except ValueError:
+            shown_sidecar = str(sidecar)
+        note = f"caption sidecar collision: {', '.join(shown_images)} share {shown_sidecar} — "
+        note += "one .txt cannot describe every image with that stem, so caption pairing is ambiguous "
+        note += "(skipped caption collection for them"
+        if sidecar.exists():
+            note += f"; the existing {sidecar.name} may be mispaired — verify or delete it"
+        note += "); re-export so each image has a distinct stem"
+        warnings.append(note)
+
     captions_collected = 0
     if req.collect_captions and rows:
         captions_collected, captions_refused = collect_captions(
@@ -211,8 +239,8 @@ def forge_config(req: ForgeRequest, *, caption_source_root: str | None = None) -
             rows,
             dry_run=req.dry_run,
             resolved=resolved,
-            skip=set(collisions),
-            source_root=Path(caption_source_root) if caption_source_root else None,
+            skip=skip_captions,
+            source_root=root,
         )
         if captions_collected and req.dry_run:
             warnings.append(f"dry run: {captions_collected} caption sidecars would be collected from sources")
@@ -264,10 +292,20 @@ def forge_config(req: ForgeRequest, *, caption_source_root: str | None = None) -
         images=images,
         warnings=warnings,
         path_map=path_map,
+        read_root=root,
     )
     if base_model_mapped:
         ctx.map_hits += 1  # count it so path_note() reports the remap honestly
     files = EMITTERS[req.trainer](ctx)
+
+    if root is not None:
+        # Every target before the first write, so a refusal leaves no half-written config.
+        outside = [f.name for f in files if not is_within(root, export_dir / f.name)]
+        if outside:
+            why = f"{', '.join(outside)}: a symlink in the export leads outside the export root"
+            if not req.dry_run:
+                raise ForgeError(f"refusing to write {why}")
+            warnings.append(f"dry run: a real write would be refused for {why}")
 
     if not req.dry_run:
         for f in files:

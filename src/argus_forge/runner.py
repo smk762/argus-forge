@@ -7,13 +7,16 @@ server's ``POST /run`` are thin shells around :func:`astream_run`.
 
 Trust model: ``/run`` executes a script forge generated, on the shared dataset
 volume — the single-user LAN assumption of ``/config``. But note this is *not*
-sandboxed: the environment is caller-supplied and a trainer script runs real
-code, so treat reaching the port as equivalent to shell access on the host.
-A request's env may set only :data:`~argus_forge.models.RUN_ENV_KEYS` (where
-the trainer checkout lives, which GPU and model cache): every loader, shell and
-interpreter hook is refused. The child inherits the server's environment less
-the suite's own secrets (:data:`SECRET_ENV_KEYS`). This is defence-in-depth, not
-a sandbox.
+sandboxed: a trainer script runs real code, so treat reaching the port as
+equivalent to shell access on the host.
+A request's env may set only :data:`~argus_forge.models.RUN_ENV_KEYS` (which
+GPU, and whether to download): every loader, shell and interpreter hook is
+refused, and so is anything that chooses the trainer code
+(:data:`~argus_forge.models.TRAINER_SCRIPT_ENV_KEYS`), which only the running
+process's own environment may set. From that environment the child inherits only the
+variables a trainer uses (:func:`is_trainer_env`), plus those a CLI user names with
+``--pass-env``. Forge's own environment is closed to it as well (:mod:`argus_forge.shield`).
+This is defence-in-depth, not a sandbox.
 
 The suite settings file (:mod:`argus_cortex.settings`) is read inside this
 process and never copied into ``os.environ`` (forge does not call
@@ -27,14 +30,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import os
+import re
 import shlex
 import shutil
 import signal
 import tempfile
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -43,10 +46,17 @@ from argus_cortex.fs import PathRefused, safe_join
 from argus_cortex.gpu import GpuCoordinator
 from argus_cortex.hashing import sha256_file
 
-from argus_forge import gpu
+from argus_forge import gpu, shield
 from argus_forge.emitters import LORA_LOCATORS, TRAINER_INFO
 from argus_forge.manifest import FORGE_DIR_NAME, resolve_export_dir
-from argus_forge.models import API_TOKEN_ENV, RUN_ENV_KEYS, ForgeError, RunArtifact, RunEvent, RunRequest
+from argus_forge.models import (
+    RUN_ENV_KEYS,
+    TRAINER_SCRIPT_ENV_KEYS,
+    ForgeError,
+    RunArtifact,
+    RunEvent,
+    RunRequest,
+)
 
 logger = structlog.get_logger()
 
@@ -56,22 +66,71 @@ logger = structlog.get_logger()
 # can't silently break runnability.
 RUNNABLE_TRAINERS: tuple[str, ...] = tuple(t for t, info in TRAINER_INFO.items() if info.entrypoint)
 
-# The suite's own credentials in the server's environment. A trainer script
-# never needs them, and it runs third-party code (sd-scripts, pip packages), so
-# they are dropped from the environment it inherits.
-SECRET_ENV_KEYS: frozenset[str] = frozenset(
-    {"ARGUS_GPU_BROKER_TOKEN", "ARGUS_ADMIN_TOKEN", "AI_AUDIT_API_TOKEN", API_TOKEN_ENV}
+# What the trainer inherits from the environment of the process that runs it. A
+# trainer script runs third-party code (sd-scripts, pip packages), so it gets the
+# variables named here and nothing else: a credential under any other name stays
+# with forge. HF_TOKEN (gated models) and WANDB_API_KEY (its own logging) are the
+# trainer's, and come in through their prefixes.
+_TRAINER_ENV_NAMES: frozenset[str] = (
+    frozenset(
+        {
+            # The process: shell, user, locale, temporary and cache directories.
+            *("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "COLUMNS", "LINES", "TZ", "LANG", "LANGUAGE"),
+            *("TMPDIR", "TMP", "TEMP", "XDG_CACHE_HOME"),
+            # Loader, compiler and Python set-up, as the owner of the process chose it (a request may set none of it).
+            *("LD_LIBRARY_PATH", "LD_PRELOAD", "LIBRARY_PATH", "CPATH", "CC", "CXX", "VIRTUAL_ENV", "PYTHONPATH"),
+            *("PYTHONHOME", "PYTHONUNBUFFERED", "PYTHONIOENCODING", "PYTHONUTF8", "PYTHONWARNINGS", "PYTHONHASHSEED"),
+            *("PYTHONDONTWRITEBYTECODE", "PYTHONNOUSERSITE", "PYTHONFAULTHANDLER"),
+            # Downloads: proxies and CA bundles.
+            *("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy"),
+            *("no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"),
+            # Distributed launch, and libraries with a single knob.
+            *("MASTER_ADDR", "MASTER_PORT", "RANK", "LOCAL_RANK", "WORLD_SIZE", "TOKENIZERS_PARALLELISM"),
+            "BNB_CUDA_VERSION",
+        }
+    )
+    | RUN_ENV_KEYS
+    | TRAINER_SCRIPT_ENV_KEYS
+)
+_TRAINER_ENV_PREFIXES: tuple[str, ...] = (
+    *("LC_", "CONDA_"),
+    *("CUDA_", "NVIDIA_", "NCCL_", "HIP_", "HSA_", "ROCR_"),
+    *("OMP_", "KMP_", "MKL_", "OPENBLAS_", "NUMEXPR_"),
+    *("TORCH_", "PYTORCH_", "HF_", "HUGGINGFACE_", "TRANSFORMERS_", "DIFFUSERS_", "ACCELERATE_", "XFORMERS_"),
+    "WANDB_",
+)
+
+# The suite's own credentials, which even a CLI user's ``--pass-env`` may not
+# hand over. Matched by how the suite names a credential; the audit's work
+# tokens (AUDIT_WORK_*), and the store's database URL and mint's RPC URL, which
+# can hold a password or a key, carry no such word.
+_SUITE_SECRET = re.compile(
+    r"(ARGUS|AI_AUDIT|AUDIT|CORTEX)_(\w+_)?(TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL|AUTH|WEBHOOK)S?(_\w+)?"
+    r"|AUDIT_WORK_\w+|CORTEX_PG_URL|ARGUS_MINT_RPC_URL"
 )
 
 
-def child_env(req: RunRequest) -> dict[str, str]:
-    """The trainer's environment: the server's own, less :data:`SECRET_ENV_KEYS`, plus the request's allowed keys.
+def is_suite_secret(name: str) -> bool:
+    """Whether the variable *name* holds one of the suite's own credentials."""
+    return _SUITE_SECRET.fullmatch(name) is not None
 
-    The allow-list is enforced here as well as in :func:`prepare_run`, because a
+
+def is_trainer_env(name: str) -> bool:
+    """Whether the trainer inherits the variable *name* without being asked to."""
+    return name in _TRAINER_ENV_NAMES or name.startswith(_TRAINER_ENV_PREFIXES)
+
+
+def child_env(req: RunRequest, pass_env: Collection[str] = ()) -> dict[str, str]:
+    """The trainer's environment: what :func:`is_trainer_env` lists from this process's own, plus the request's keys.
+
+    *pass_env* names further variables of this process to pass on: the CLI user's
+    ``--pass-env``, which no request can set. A suite credential
+    (:func:`is_suite_secret`) is not passed on even then.
+    The request's allow-list is enforced here as well as in :func:`prepare_run`, because a
     caller that passes ``resolved=`` to :func:`astream_run` skips that check: a
     request key outside :data:`RUN_ENV_KEYS` never reaches the trainer.
     """
-    base = {k: v for k, v in os.environ.items() if k not in SECRET_ENV_KEYS}
+    base = {k: v for k, v in os.environ.items() if is_trainer_env(k) or (k in pass_env and not is_suite_secret(k))}
     dropped = sorted(k for k in req.env if k not in RUN_ENV_KEYS)
     if dropped:
         logger.warning("run_env_keys_dropped", keys=dropped)
@@ -95,28 +154,29 @@ def prepare_run(req: RunRequest) -> tuple[list[str], str]:
     """Validate *req* and return the ``(command, cwd)`` to launch.
 
     Raises :class:`ForgeError` if the trainer has no launcher, if the caller-
-    supplied env contains a blocked key, or if the config has not been forged
-    yet — call this *before* streaming so a caller can surface the failure up
-    front (a 400, a non-zero exit) instead of mid-stream.
+    supplied env contains a blocked key, if the launcher is a link out of the
+    export, or if the config has not been forged yet — call this *before*
+    streaming so a caller can surface the failure up front (a 400, a non-zero
+    exit) instead of mid-stream.
     """
     entrypoint = TRAINER_INFO[req.trainer].entrypoint
     if not entrypoint:
         raise ForgeError(f"trainer {req.trainer!r} has no launcher to run (runnable: {', '.join(RUNNABLE_TRAINERS)})")
     refused = sorted(k for k in req.env if k not in RUN_ENV_KEYS)
     if refused:
-        raise ForgeError(
-            f"env may not set {', '.join(refused)}: a run's env may set only {', '.join(sorted(RUN_ENV_KEYS))}"
-        )
+        message = f"env may not set {', '.join(refused)}: a run's env may set only {', '.join(sorted(RUN_ENV_KEYS))}"
+        if own := [k for k in refused if k in TRAINER_SCRIPT_ENV_KEYS]:
+            message += f"; set {', '.join(own)} in forge's own environment"
+        raise ForgeError(message)
     export_dir = resolve_export_dir(req.export_dir)
     script = export_dir / FORGE_DIR_NAME / req.trainer / entrypoint
+    # The export's contents are untrusted: a link in it must not choose a script from elsewhere on the host.
+    _under(export_dir, f"{FORGE_DIR_NAME}/{req.trainer}/{entrypoint}")
     if not script.is_file():
         raise ForgeError(
             f"no forged config to run at {script} — run `argus-forge config {export_dir} --trainer {req.trainer}` first"
         )
     return ["bash", str(script)], str(script.parent)
-
-
-_HASH_CHUNK = 1 << 20
 
 
 # Config files a runnable trainer reads, by name relative to the export. Hashed
@@ -165,17 +225,77 @@ def _require_config_file(path: Path, export_dir: Path) -> None:
         raise ForgeError(f"no forged config to run at {path} — run `argus-forge config {export_dir}` first")
 
 
+def _replace_in_shell(text: str, refs: tuple[str, ...], path: str) -> str:
+    """Bash source *text* with each of *refs* replaced by *path*, quoted for where it stands.
+
+    A bare word takes a ``shlex.quote`` token, but inside double quotes that
+    token's own quotes would be literal, so there the path is escaped instead.
+    Comments are copied as they are, so an apostrophe in one opens no quote.
+    """
+    quoted = {
+        "": shlex.quote(path),
+        '"': re.sub(r'([\\"$`])', r"\\\1", path),
+        "'": path.replace("'", "'\\''"),
+        "$'": path.replace("\\", "\\\\").replace("'", "\\'"),
+    }
+    out: list[str] = []
+    quote = ""  # the quote character we are inside, if any
+    # Longest first: a shorter name must not consume a longer one that starts
+    # with it ($DATA vs $DATA_DIR), and the result must not depend on tuple order.
+    refs = tuple(sorted(refs, key=len, reverse=True))
+    i = 0
+    while i < len(text):
+        ref = next((r for r in refs if text.startswith(r, i)), None)
+        if ref is not None:
+            out.append(quoted[quote])
+            i += len(ref)
+            continue
+        char = text[i]
+        step = 1
+        if not quote and text.startswith("$'", i):
+            quote = "$'"
+            step = 2
+        elif char == "\\" and quote != "'":
+            # ANSI-C $'...' honours backslash escapes, including \'.
+            step = 2
+        elif (quote == "$'" and char == "'") or char == quote:
+            quote = ""
+        elif not quote and char in "\"'":
+            quote = char
+        elif not quote and char == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
+            end = text.find("\n", i)
+            step = (end if end >= 0 else len(text)) - i
+        out.append(text[i : i + step])
+        i += step
+    return "".join(out)
+
+
 def _retarget_kohya_launcher(script: Path, src_out: Path, dest: Path) -> None:
     """Point a copied kohya train.sh at the snapshot's config.toml and dataset.toml."""
     text = script.read_text(encoding="utf-8")
+    original = text
     for name in ("config.toml", "dataset.toml"):
-        target = shlex.quote(str(dest / name))
-        text = text.replace(f'"$HERE/{name}"', target)
-        text = text.replace(f"'$HERE/{name}'", target)
-        text = text.replace(f"$HERE/{name}", target)
-        text = text.replace(f'"${{HERE}}/{name}"', target)
-        text = text.replace(f"${{HERE}}/{name}", target)
-        text = text.replace(str(src_out / name), str(dest / name))
+        path = str(dest / name)
+        refs = (f"$HERE/{name}", f"${{HERE}}/{name}", str(src_out / name))
+        replaced = 0
+        for whole in (f'"$HERE/{name}"', f"'$HERE/{name}'", f'"${{HERE}}/{name}"'):
+            n = text.count(whole)
+            if n:
+                text = text.replace(whole, shlex.quote(path))
+                replaced += n
+        rewritten = _replace_in_shell(text, refs, path)
+        if rewritten != text:
+            replaced += 1
+        text = rewritten
+        leftover = [ref for ref in refs if ref in text]
+        mentioned = any(ref in original for ref in refs)
+        allowed = {f"$HERE/{name}", f"${{HERE}}/{name}"}
+        unknown_var = any(
+            match.group(0) not in allowed
+            for match in re.finditer(rf"\$\{{?[A-Za-z_][A-Za-z0-9_]*\}}?/{re.escape(name)}", text)
+        )
+        if leftover or (mentioned and replaced == 0) or unknown_var:
+            raise ForgeError(f"could not retarget {name} in {script.name}: the launcher still names the export copy")
     script.write_text(text, encoding="utf-8")
 
 
@@ -192,7 +312,7 @@ def snapshot_run_config(req: RunRequest, dest: Path) -> RunLaunch:
     if files is None or copies is None:
         raise ForgeError(f"trainer {req.trainer!r} has no launcher to run (runnable: {', '.join(RUNNABLE_TRAINERS)})")
     export_dir = resolve_export_dir(req.export_dir)
-    src_out = safe_join(export_dir, f"{FORGE_DIR_NAME}/{req.trainer}")
+    src_out = _under(export_dir, f"{FORGE_DIR_NAME}/{req.trainer}")
     dest.mkdir(parents=True, exist_ok=True)
     hashes: dict[str, str] = {}
     for rel in files:
@@ -216,15 +336,19 @@ def snapshot_run_config(req: RunRequest, dest: Path) -> RunLaunch:
     return RunLaunch(command=["bash", str(dest / "train.sh")], cwd=cwd, config_sha256=hashes, config_dir=dest)
 
 
-def lora_artifact(req: RunRequest, *, config_dir: Path | None = None) -> RunArtifact:
+def lora_artifact(req: RunRequest, *, config_dir: Path | None = None, export_root: Path | None = None) -> RunArtifact:
     """The LoRA a finished run of *req* left behind: where, its sha256 and size.
 
     The location is read from the config forged for ``req.trainer`` (see
     :data:`~argus_forge.emitters.LORA_LOCATORS`), i.e. the same file the trainer
     read. *config_dir* is the run's snapshot of that config when the run bound
-    one; otherwise the export's ``forge/<trainer>`` directory. Blocking (it
-    hashes a file of hundreds of MB), so async callers hop to a thread. Raises
-    :class:`ForgeError` when the config names no output or the file is not there.
+    one; otherwise the export's ``forge/<trainer>`` directory. When *export_root*
+    is set (every server call), the resolved output path must stay under it so
+    a forged config cannot turn ``GET /run/{id}/lora`` into an arbitrary-file
+    hash oracle; symlinks pointing outside *export_root* are refused. Blocking
+    (it hashes a file of hundreds of MB), so async callers hop to a thread.
+    Raises :class:`ForgeError` when the config names no output, the output
+    escapes *export_root*, or the file is not there.
     """
     locate = LORA_LOCATORS.get(req.trainer)
     if locate is None:
@@ -234,13 +358,15 @@ def lora_artifact(req: RunRequest, *, config_dir: Path | None = None) -> RunArti
     if not path.is_absolute():
         # Relative to the trainer's own cwd (its checkout), which forge doesn't know.
         raise ForgeError(f"the forged config names a relative LoRA output ({path}); forge cannot tell where it is")
-    digest = hashlib.sha256()
-    size = 0
+    target = path
+    if export_root is not None:
+        try:
+            target = safe_join(export_root, path, allow_absolute=True)
+        except PathRefused as exc:
+            raise ForgeError(f"the forged config's LoRA output ({path}) escapes the export root") from exc
     try:
-        with path.open("rb") as fh:
-            while chunk := fh.read(_HASH_CHUNK):
-                digest.update(chunk)
-                size += len(chunk)
+        digest = sha256_file(target)
+        size = target.stat().st_size
     except FileNotFoundError as exc:
         raise ForgeError(f"no LoRA at {path}, where the forged config says the trainer writes it") from exc
     except OSError as exc:
@@ -249,7 +375,7 @@ def lora_artifact(req: RunRequest, *, config_dir: Path | None = None) -> RunArti
         export_path: str | None = path.relative_to(export_dir).as_posix()
     except ValueError:
         export_path = None
-    return RunArtifact(path=str(path), export_path=export_path, sha256=digest.hexdigest(), size_bytes=size)
+    return RunArtifact(path=str(path), export_path=export_path, sha256=digest, size_bytes=size)
 
 
 # How long output is still read once the trainer's launcher has exited but something it
@@ -414,6 +540,7 @@ async def astream_run(
     run_id: str | None = None,
     resolved: tuple[list[str], str] | None = None,
     coordinator: GpuCoordinator | None = None,
+    pass_env: Collection[str] = (),
 ) -> AsyncIterator[RunEvent]:
     """Launch the forged trainer and yield its lifecycle + log events.
 
@@ -432,6 +559,7 @@ async def astream_run(
     *resolved* is a pre-computed ``(command, cwd)`` (from :func:`prepare_run`,
     or from :func:`snapshot_run_config` on the server) the caller threads in to
     avoid re-validating; the CLI passes None and this function snapshots itself.
+    *pass_env* is the CLI user's ``--pass-env`` (see :func:`child_env`).
     """
     run_id = run_id or new_run_id()
     own_snapshot: Path | None = None
@@ -466,7 +594,7 @@ async def astream_run(
                         run_id=run_id, type="log", message=f"[argus-forge] GPU lease granted via {lease.via}{where}"
                     )
                 oom = False
-                async with contextlib.aclosing(_run_process(command, cwd, child_env(req), run_id)) as events:
+                async with contextlib.aclosing(_run_process(command, cwd, child_env(req, pass_env), run_id)) as events:
                     async for ev in events:
                         if ev.type == "log":
                             oom = oom or any(m in (ev.message or "") for m in _OOM_MARKERS)
@@ -487,36 +615,81 @@ async def astream_run(
             shutil.rmtree(own_snapshot, ignore_errors=True)
 
 
+async def _open_output_pipe() -> tuple[asyncio.StreamReader, asyncio.ReadTransport, int]:
+    """A pipe for a child's output: its reader, the transport that closes our end, and the child's write end."""
+    read_fd, write_fd = os.pipe()
+    read_end = os.fdopen(read_fd, "rb", buffering=0)
+    output = asyncio.StreamReader()
+    pipe: asyncio.ReadTransport | None = None
+    try:
+        pipe, _ = await asyncio.get_running_loop().connect_read_pipe(
+            lambda: asyncio.StreamReaderProtocol(output), read_end
+        )
+    except BaseException:
+        # Once connect_read_pipe has built the transport it owns read_end and
+        # closes it on the next loop tick. Closing the fd here races that and
+        # can drop a reused descriptor. The transport sets the pipe non-blocking
+        # as soon as it takes the fd, so a still-blocking end was never taken.
+        if pipe is not None:
+            pipe.close()
+        else:
+            with contextlib.suppress(OSError, ValueError):
+                if not read_end.closed and os.get_blocking(read_end.fileno()):
+                    read_end.close()
+        with contextlib.suppress(OSError):
+            os.close(write_fd)
+        raise
+    return output, pipe, write_fd
+
+
+def _shield_secrets(run_id: str) -> None:
+    """Close this process's environment to the trainer about to start, and warn of what forge can't close."""
+    if not shield.hide_environ():
+        logger.warning("run_environ_not_hidden", run_id=run_id)
+    for pid, names in shield.exposed_ancestors(is_suite_secret).items():
+        logger.warning(
+            "run_parent_exposes_secrets",
+            run_id=run_id,
+            pid=pid,
+            names=names,
+            hint="the trainer can read them from /proc; in a container, drop docker's --init / `init: true`",
+        )
+
+
 async def _run_process(command: list[str], cwd: str, env: dict[str, str], run_id: str) -> AsyncIterator[RunEvent]:
     """Run *command* and yield one ``log`` per output line, then ``exit`` (or ``error`` if it could not launch)."""
     logger.info("run_start", run_id=run_id, command=command, cwd=cwd)
+    _shield_secrets(run_id)
+    # Our own pipe rather than stdout=PIPE: a process that left the group (setsid) can hold the write end past the
+    # run, and asyncio's Process has no public way to drop the read end.
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *command,
-            cwd=cwd,
-            env=env,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            start_new_session=True,  # own process group so we can reap grandchildren
-        )
-    except (OSError, ValueError) as exc:  # bash off PATH, bad cwd, NUL in an env value
+        output, pipe, write_fd = await _open_output_pipe()
+    except OSError as exc:  # out of file descriptors
         yield RunEvent(run_id=run_id, type="error", message=f"failed to launch {command[0]}: {exc}")
         return
-
     try:
-        assert proc.stdout is not None
-        async for line in _iter_output_lines(proc.stdout, lambda: proc.returncode is not None):
-            yield RunEvent(run_id=run_id, type="log", message=line)
-        # wait() also waits for the pipe to close, so it is only used when the exit isn't known yet.
-        returncode = proc.returncode if proc.returncode is not None else await proc.wait()
-        logger.info("run_done", run_id=run_id, returncode=returncode)
-        yield RunEvent(run_id=run_id, type="exit", returncode=returncode)
-    finally:
         try:
-            await _terminate(proc)
+            proc = await asyncio.create_subprocess_exec(
+                *command,
+                cwd=cwd,
+                env=env,
+                stdout=write_fd,
+                stderr=asyncio.subprocess.STDOUT,
+                start_new_session=True,  # own process group so we can reap grandchildren
+            )
+        except (OSError, ValueError) as exc:  # bash off PATH, bad cwd, NUL in an env value
+            yield RunEvent(run_id=run_id, type="error", message=f"failed to launch {command[0]}: {exc}")
+            return
         finally:
-            # A process that left the group (setsid) may still hold the pipe: drop our end of it, even if a second
-            # cancellation cut the grace short (close() kills a child that hasn't been reaped yet).
-            transport = getattr(proc, "_transport", None)
-            if transport is not None:
-                transport.close()
+            os.close(write_fd)  # the child has its own copy; ours would keep EOF from ever arriving
+
+        try:
+            async for line in _iter_output_lines(output, lambda: proc.returncode is not None):
+                yield RunEvent(run_id=run_id, type="log", message=line)
+            returncode = await proc.wait()
+            logger.info("run_done", run_id=run_id, returncode=returncode)
+            yield RunEvent(run_id=run_id, type="exit", returncode=returncode)
+        finally:
+            await _terminate(proc)
+    finally:
+        pipe.close()  # even if a second cancellation cut the grace short

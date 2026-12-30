@@ -109,11 +109,9 @@ services:
     # thin runtime target, so set unconditionally; mirrors the README
     # docker-run's --shm-size=8g.
     shm_size: "8g"
-    # PID-1 reaper: cancelled runs kill the trainer's process group, and
-    # dataloader workers orphaned in that window re-parent to PID 1 (uvicorn),
-    # which never reaps non-asyncio children — zombies for the container's
-    # lifetime without an init.
-    init: true
+    # No `init: true`: the image has its own init, which reaps the workers a
+    # cancelled run orphans. Docker's would be PID 1 with an environment the
+    # trainer can read, this service's tokens included (ADR-0012).
     # The argus group (gid 8120), so the uid-1000 forge user can create and lock
     # the GPU lock file in the root:argus 2770 directory above. It reaches
     # nothing else here: the suite file, which shares the group, is never mounted.

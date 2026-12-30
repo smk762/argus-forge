@@ -44,13 +44,19 @@ FROM python:3.13-slim AS runtime-base
 # cross-sign root. Unaffected emSign roots stay enabled.
 # https://discuss.python.org/t/information-for-python-users-regarding-emudhra-emsign-ca-certificate-security-incident/109576
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates tini \
+    && chmod 0711 /usr/bin/tini \
     && sed -i \
         -e 's|^mozilla/emSign_ECC_Root_CA_-_G3|!mozilla/emSign_ECC_Root_CA_-_G3|' \
         -e 's|^mozilla/Comodo_AAA|!mozilla/Comodo_AAA|' \
         /etc/ca-certificates.conf \
     && update-ca-certificates --fresh >/dev/null \
     && rm -rf /var/lib/apt/lists/*
+
+# tini (above) is PID 1, and holds the container's whole environment, tokens
+# included. The trainer runs as the same user, so it could read them from
+# /proc/1/environ. The kernel refuses that for a program its user may run but not
+# read, hence 0711 above. See ENTRYPOINT below and ADR-0012.
 
 # Only the installed package and its console script — uv (~64 MB of the old
 # single-stage image) is a build tool and never runs here.
@@ -95,10 +101,19 @@ RUN groupadd --gid 1000 forge \
     && mkdir -p /home/forge/.cache /var/lib/argus-forge /data/out \
     && chown -R forge:forge /home/forge /var/lib/argus-forge /data/out
 ENV HOME=/home/forge
+# The trainer can write to HOME. Without this, a package it left in ~/.local would
+# be imported by forge itself at the next restart, with forge's tokens.
+ENV PYTHONNOUSERSITE=1
 USER forge
 
 EXPOSE 8103
 
+# An init, to reap dataloader workers orphaned by a cancelled run. `env` is not
+# redundant: docker starts the first program with privileges that skip the
+# kernel's check on tini's mode, and the second exec is made without them. -s
+# keeps reaping when tini isn't PID 1. Don't add docker's own init (`--init`,
+# `init: true`): it becomes PID 1, with a readable environment.
+ENTRYPOINT ["/usr/bin/env", "/usr/bin/tini", "-s", "--"]
 CMD ["argus-forge", "serve", "--host", "0.0.0.0", "--port", "8103", "--cors"]
 
 # ── train variant ────────────────────────────────────────────────────────────

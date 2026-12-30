@@ -28,7 +28,7 @@ the root cannot be followed; but the path handed downstream keeps the caller's
 spelling, because :func:`argus_forge.manifest.resolve_export_dir` owns that
 policy ("absolute but NOT symlink-resolved") and ``path_map`` prefixes are
 matched against it. Manifest ``abs_path`` caption sources are fenced too — see
-``caption_source_root`` on :class:`~argus_forge.models.ForgeRequest`.
+``export_root`` on :func:`~argus_forge.core.forge_config`.
 
 A ``POST /run`` carrying an ``Idempotency-Key`` header is safe to retry: the
 same key with the same body returns the run the first request started (with
@@ -312,17 +312,27 @@ def env_max_active_runs() -> int:
 
 
 class _RunActive(Exception):
-    """Raised inside ``POST /run`` when the active-run limit is reached; answered as a 409 RunActiveError."""
+    """Raised inside ``POST /run`` when an active run blocks a new one; answered as a 409 RunActiveError.
 
-    def __init__(self, blocking: Job, limit: int) -> None:
+    Either the active-run limit is reached, or (*same_output*) *blocking* already
+    trains this export with this trainer, so both would write the same files.
+    """
+
+    def __init__(self, blocking: Job, limit: int, *, same_output: bool = False) -> None:
         self.blocking = blocking
         self.limit = limit
+        self.same_output = same_output
 
 
 def _run_active_response(exc: _RunActive) -> JSONResponse:
     job = exc.blocking
     if exc.limit == 1:
         detail = f"a run is already active (run {job.run_id}, {_describe(job)}); wait for it to finish or cancel it"
+    elif exc.same_output:
+        detail = (
+            f"run {job.run_id} is already active for this export and trainer ({_describe(job)}), and both would "
+            "write the same output; wait for it to finish or cancel it"
+        )
     else:
         detail = (
             f"{exc.limit} runs are already active, the most this server allows (oldest: run {job.run_id}, "
@@ -393,7 +403,8 @@ def create_app(
 
     *max_active_runs* (default ``ARGUS_FORGE_MAX_ACTIVE_RUNS``, else 1) caps the
     runs active at once — queued for a GPU lease or running; ``POST /run`` past
-    it is a 409 :class:`~argus_forge.models.RunActiveError`.
+    it is a 409 :class:`~argus_forge.models.RunActiveError`. So is a second run
+    of one export with one trainer below it: both would write the same output.
 
     *trusted_hosts* (default ``FORGE_TRUSTED_HOSTS``) names the hosts this server
     is reached by, so a page it serves itself (``/docs``) can write when it is
@@ -405,8 +416,25 @@ def create_app(
     ADR-0012). Not passed, the app cannot know its bind (an embedder, a direct
     ``uvicorn``), so it is closed: cortex's default.
     """
+    raw_root = export_root or EXPORT_ROOT.get()
+    root = Path(raw_root) if raw_root else None
+    # Resolved once: it cannot change for the life of the app, and doing it per
+    # request would put a realpath walk on the event loop (including on /health,
+    # which a liveness probe hits constantly). A root that cannot be resolved at
+    # all — a symlink loop, an unreadable parent — leaves the API closed rather
+    # than raising out of /health.
+    resolved_root: Path | None = None
+    root_error: str | None = None
+    if root is None:
+        root_error = f"no export root configured (set {ARGUS_ROOT_ENV} or pass --export-root)"
+    else:
+        try:
+            resolved_root = root.resolve()
+        except (ValueError, OSError, RuntimeError):
+            root_error = f"export root cannot be resolved: {raw_root}"
+
     raw_state = state_dir or STATE_DIR.get() or None
-    registry = JobRegistry(Path(raw_state) if raw_state else None)
+    registry = JobRegistry(Path(raw_state) if raw_state else None, export_root=resolved_root)
     idempotency = IdempotencyStore(
         Path(raw_state) if raw_state else None,
         retention_s=idempotency_retention_s if idempotency_retention_s is not None else env_retention_s(),
@@ -498,23 +526,6 @@ def create_app(
             expose_headers=["X-Training-Run-Id", REPLAYED_HEADER],
         )
 
-    raw_root = export_root or EXPORT_ROOT.get()
-    root = Path(raw_root) if raw_root else None
-    # Resolved once: it cannot change for the life of the app, and doing it per
-    # request would put a realpath walk on the event loop (including on /health,
-    # which a liveness probe hits constantly). A root that cannot be resolved at
-    # all — a symlink loop, an unreadable parent — leaves the API closed rather
-    # than raising out of /health.
-    resolved_root: Path | None = None
-    root_error: str | None = None
-    if root is None:
-        root_error = f"no export root configured (set {ARGUS_ROOT_ENV} or pass --export-root)"
-    else:
-        try:
-            resolved_root = root.resolve()
-        except (ValueError, OSError, RuntimeError):
-            root_error = f"export root cannot be resolved: {raw_root}"
-
     # What /health advertises. Two things it must NOT do: claim a root that no
     # request can actually use, and hand back a spelling that defeats path_map.
     #
@@ -583,7 +594,7 @@ def create_app(
     @app.post("/inspect", response_model=DatasetInfo)
     async def inspect(req: InspectRequest) -> DatasetInfo:
         def work() -> DatasetInfo:
-            info, _ = inspect_export(resolve_export_dir(str(_fenced(req.export_dir))), req.category)
+            info, _ = inspect_export(resolve_export_dir(str(_fenced(req.export_dir))), req.category, resolved_root)
             return info
 
         try:
@@ -612,14 +623,15 @@ def create_app(
         def work(fenced: str | None = None) -> ForgeResult:
             # Rewrite to the containment-checked path, so everything downstream
             # (emitters, caption collection, the forge/ tree) inherits the
-            # fence. caption_source_root fences the *other* untrusted path a
-            # request reaches: the manifest's abs_path caption sources. It is a
+            # fence. export_root fences the *other* untrusted paths a
+            # request reaches: the manifest's abs_path caption sources, and any
+            # symlink in the export that a read or write would follow. It is a
             # server-side argument, never a request field, so no caller can widen
             # its own fence.
             fenced = fenced or str(_fenced(req.export_dir))
             return forge_config(
                 req.model_copy(update={"export_dir": fenced}),
-                caption_source_root=str(resolved_root),
+                export_root=str(resolved_root),
             )
 
         async def write(fenced: str | None = None) -> ForgeResult:
@@ -659,7 +671,8 @@ def create_app(
         **TRAINING_DISABLED,
         409: {
             "model": RunActiveError,
-            "description": "a run is already active (queued for its GPU lease, or running): the body is a "
+            "description": "a run is already active (queued for its GPU lease, or running), or one already trains this "
+            "export with this trainer: the body is a "
             "RunActiveError with code run_active. Or the Idempotency-Key was already used with a different "
             "request body, or the run it started is no longer retained: a plain {detail} with no code",
         },
@@ -693,6 +706,7 @@ def create_app(
             # exactly the window two concurrent requests would otherwise both
             # pass the check in.
             async with admission:
+                active: list[Job] = []
                 if not req.dry_run:  # a dry run takes no lease and starts no process
                     active = registry.active_runs()
                     if len(active) >= run_limit:
@@ -702,6 +716,12 @@ def create_app(
                 # request; the caller gets its id back and watches via GET /run/{id}/stream.
                 try:
                     fenced, command, cwd = await asyncio.to_thread(work)
+                    if active:  # below a raised limit: the config snapshot still names the export's one output dir
+                        holder = await asyncio.to_thread(
+                            registry.active_run_for_export, fenced.export_dir, fenced.trainer
+                        )
+                        if holder is not None:
+                            raise _RunActive(holder, run_limit, same_output=True)
                     return registry.start(fenced, command, cwd)
                 except ForgeError as exc:
                     raise HTTPException(status_code=400, detail=str(exc)) from exc

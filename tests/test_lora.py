@@ -234,6 +234,36 @@ async def test_lora_is_set_before_the_run_turns_succeeded(tmp_path: Path, monkey
     assert job.status == "succeeded" and job.lora is not None
 
 
+async def test_cancel_while_hashing_the_lora_keeps_a_succeeded_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The trainer already exited 0: a cancel during the hash must not rewrite that as cancelled."""
+    from argus_forge.server import jobs
+
+    hashing = threading.Event()
+    release = threading.Event()
+    real = jobs.lora_artifact
+
+    def slow(req: RunRequest, **kw):  # noqa: ANN202 - test spy
+        hashing.set()
+        assert release.wait(5)
+        return real(req, **kw)
+
+    monkeypatch.setattr(jobs, "lora_artifact", slow)
+    job = _job(_kohya_run(tmp_path))
+    job._task = asyncio.create_task(job._drive())
+    assert await asyncio.to_thread(hashing.wait, 5)
+    cancel = asyncio.create_task(job.cancel())
+    await asyncio.sleep(0.05)
+    release.set()
+    await asyncio.wait_for(cancel, timeout=10)
+    await asyncio.wait_for(job._task, timeout=10)
+    assert job.status == "succeeded" and job.lora is not None
+    events = [ev async for ev in job.subscribe()]
+    assert [ev.type for ev in events] == ["start", "exit"]
+    assert events[-1].returncode == 0
+
+
 async def test_a_run_that_left_no_lora_still_succeeds_and_says_so(tmp_path: Path) -> None:
     job = _job(_kohya_run(tmp_path, write_lora=False))
     job._task = asyncio.create_task(job._drive())
@@ -453,7 +483,9 @@ def test_store_confines_every_path_to_its_runs_dir(tmp_path: Path, run_id: str) 
 def test_concurrent_saves_of_one_run_never_share_a_temp_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Each save writes its own temp file, so one save's rename can't take another's half-written bytes."""
     temps: list[str] = []
+    errors: list[BaseException] = []
     real_replace = os.replace
+    ready = threading.Barrier(3)
 
     def replace(src: object, dst: object) -> None:
         temps.append(str(src))
@@ -465,10 +497,24 @@ def test_concurrent_saves_of_one_run_never_share_a_temp_file(tmp_path: Path, mon
         RunState(run_id="d" * 32, trainer="kohya", export_dir="/x", status="failed", started_at="t", message=f"m{i}")
         for i in range(3)
     ]
-    for state in states:
-        store.save(state)
+
+    def saver(state: RunState) -> None:
+        try:
+            ready.wait(5)
+            store.save(state)
+        except BaseException as exc:  # noqa: BLE001 - record what the worker thread raised
+            errors.append(exc)
+
+    threads = [threading.Thread(target=saver, args=(state,)) for state in states]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+        assert not thread.is_alive()
+    assert errors == []
     assert len(set(temps)) == 3
-    assert store.load() == [states[-1]]
+    loaded = store.load()
+    assert len(loaded) == 1 and loaded[0] in states
     assert [p.name for p in store.dir.iterdir()] == [f"{'d' * 32}.json"]  # no temp file left behind
 
 
@@ -495,22 +541,91 @@ def test_delete_does_not_lose_to_an_in_flight_save(tmp_path: Path, monkeypatch: 
     release = threading.Event()
     real_replace = os.replace
 
+    errors: list[BaseException] = []
+
     def blocked_replace(src: object, dst: object) -> None:
         started.set()
-        assert release.wait(5)
+        if not release.wait(5):
+            raise TimeoutError("save was not released")
         real_replace(src, dst)
 
     monkeypatch.setattr(os, "replace", blocked_replace)
 
     def saver() -> None:
-        store.save(state)
+        try:
+            store.save(state)
+        except BaseException as exc:  # noqa: BLE001 - record what the worker thread raised
+            errors.append(exc)
+
+    def deleter_run() -> None:
+        try:
+            store.delete(run_id)
+        except BaseException as exc:  # noqa: BLE001 - record what the worker thread raised
+            errors.append(exc)
 
     thread = threading.Thread(target=saver)
     thread.start()
     assert started.wait(5)
-    deleter = threading.Thread(target=store.delete, args=(run_id,))
+    deleter = threading.Thread(target=deleter_run)
     deleter.start()
+    deleter.join(0.1)
+    assert deleter.is_alive()  # delete must wait for the in-flight save's lock
     release.set()
     thread.join(5)
     deleter.join(5)
+    assert not thread.is_alive() and not deleter.is_alive()
+    assert errors == []
     assert store.load() == []
+
+
+def test_lora_artifact_refuses_paths_outside_export_root(tmp_path: Path) -> None:
+    root = tmp_path / "exports"
+    root.mkdir()
+    outside = tmp_path / "secret"
+    outside.mkdir()
+    secret = outside / "key.safetensors"
+    secret.write_bytes(b"secret-material")
+
+    export = forge_stub(root, "kohya", "true\n")
+    (export / FORGE_DIR_NAME / "kohya" / "config.toml").write_text(
+        f'output_dir = "{outside}"\noutput_name = "key"\n', encoding="utf-8"
+    )
+    with pytest.raises(ForgeError, match="escapes the export root"):
+        lora_artifact(RunRequest(export_dir=str(export), trainer="kohya"), export_root=root)
+
+    # A symlink inside the export pointing outside the root is also refused.
+    link_dir = export / FORGE_DIR_NAME / "kohya" / "output"
+    link_dir.mkdir(parents=True)
+    (link_dir / "linked.safetensors").symlink_to(secret)
+    (export / FORGE_DIR_NAME / "kohya" / "config.toml").write_text(
+        f'output_dir = "{link_dir}"\noutput_name = "linked"\n', encoding="utf-8"
+    )
+    with pytest.raises(ForgeError, match="escapes the export root"):
+        lora_artifact(RunRequest(export_dir=str(export), trainer="kohya"), export_root=root)
+
+
+def test_server_run_does_not_hash_lora_outside_export_root(tmp_path: Path) -> None:
+    """GET /run/{id}/lora must not act as a hash oracle for files outside --export-root."""
+    root = tmp_path / "exports"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.safetensors").write_bytes(b"do-not-hash")
+
+    export = forge_stub(root, "kohya", "exit 0\n")
+    (export / FORGE_DIR_NAME / "kohya" / "config.toml").write_text(
+        f'output_dir = "{outside}"\noutput_name = "secret"\n', encoding="utf-8"
+    )
+    with TestClient(create_app(host="127.0.0.1", export_root=str(root))) as client:
+        started = client.post("/run", json={"export_dir": str(export), "trainer": "kohya"})
+        assert started.status_code == 202
+        run_id = started.json()["run_id"]
+        for _ in range(200):
+            state = client.get(f"/run/{run_id}").json()
+            if state["status"] != "running":
+                break
+            time.sleep(0.05)
+        assert state["status"] == "succeeded"
+        assert state["lora"] is None
+        assert "escapes the export root" in (state["message"] or "")
+        assert client.get(f"/run/{run_id}/lora").status_code == 404

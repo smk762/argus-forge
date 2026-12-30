@@ -30,6 +30,7 @@ source_modules =
     argus_forge.models
     argus_forge.pose
     argus_forge.runner
+    argus_forge.shield
     argus_forge.speech
 forbidden_modules =
     argus_forge.cli

@@ -31,7 +31,6 @@ dependencies (structlog, and pydantic via :mod:`argus_forge.models`).
 from __future__ import annotations
 
 import asyncio
-import os
 import re
 import shutil
 import tempfile
@@ -41,7 +40,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import structlog
-from argus_cortex.fs import fsync_dir
+from argus_cortex.fs import fsync_dir, write_atomic
 from argus_cortex.timestamps import utc_now_iso
 from pydantic import ValidationError
 
@@ -112,27 +111,14 @@ class RunStore:
         return self.dir / f"{run_id}.json"
 
     def save(self, state: RunState) -> None:
-        tmp: Path | None = None
         try:
             path = self._path(state.run_id)
             with self._lock:
                 self.dir.mkdir(parents=True, exist_ok=True)
-                # A temp file of its own per write: a shared name would let two saves truncate each other.
-                fd, name = tempfile.mkstemp(dir=self.dir, prefix=f".{path.name}.", suffix=".tmp")
-                tmp = Path(name)
-                with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    fh.write(state.model_dump_json())
-                    fh.flush()
-                    # Else a crash after the rename can leave an empty or truncated record.
-                    os.fsync(fh.fileno())
-                os.replace(tmp, path)
-                tmp = None
-                fsync_dir(self.dir)
+                # write_atomic: its own temp file per write, fsynced, renamed, then the directory fsynced.
+                write_atomic(path, state.model_dump_json())
         except (OSError, ValueError) as exc:  # ValueError: a foreign run id, or text that isn't valid UTF-8
             logger.error("run_record_save_failed", run_id=state.run_id, error=repr(exc))
-        finally:
-            if tmp is not None:
-                tmp.unlink(missing_ok=True)
 
     def snapshot_dir(self, run_id: str) -> Path:
         """The directory holding *run_id*'s config copies, beside its JSON record."""
@@ -215,7 +201,14 @@ class Job:
     and the set of viewers whose cursors read out of that buffer."""
 
     def __init__(
-        self, run_id: str, req: RunRequest, command: list[str], cwd: str, store: RunStore | None = None
+        self,
+        run_id: str,
+        req: RunRequest,
+        command: list[str],
+        cwd: str,
+        store: RunStore | None = None,
+        *,
+        export_root: Path | None = None,
     ) -> None:
         self.run_id = run_id
         self.req = req
@@ -224,6 +217,7 @@ class Job:
         # The resolved absolute export dir, matching DatasetInfo/ForgeResult (and
         # what command/cwd derive from) rather than the raw request spelling.
         self.export_dir = str(resolve_export_dir(req.export_dir))
+        self._export_root = export_root
         self.status: RunStatus = "running"
         self.returncode: int | None = None
         self.message: str | None = None
@@ -453,8 +447,10 @@ class Job:
             if status == "succeeded" and not self.req.dry_run:
                 # Before _finalize, so a poller that sees `succeeded` sees the LoRA
                 # too. Off the loop: it hashes a file of hundreds of MB.
+                # The trainer has already exited 0 and `exit` is published: a
+                # cancel here must not rewrite that success as `cancelled`.
                 try:
-                    self.lora = await asyncio.to_thread(lora_artifact, self.req, config_dir=self.config_dir)
+                    self.lora = await self._hash_lora_after_success()
                 except ForgeError as exc:
                     self.message = f"the trainer exited 0, but forge found no LoRA: {exc}"
                     logger.warning("run_lora_missing", run_id=self.run_id, error=str(exc))
@@ -473,6 +469,26 @@ class Job:
             self._publish(RunEvent(run_id=self.run_id, type="error", message=self.message))
             status = "failed"
         self._finalize(status)
+
+    async def _hash_lora_after_success(self) -> RunArtifact:
+        """Hash the LoRA after a successful exit, even if this job is cancelled.
+
+        ``asyncio.to_thread`` cannot stop the hash once it has started, and the
+        trainer is already gone. Waiting the hash out keeps ``succeeded`` and
+        the artifact together, which a poller reads as one ``RunState``.
+        """
+        hash_task = asyncio.create_task(
+            asyncio.to_thread(lora_artifact, self.req, config_dir=self.config_dir, export_root=self._export_root)
+        )
+        while not hash_task.done():
+            try:
+                await asyncio.wait({hash_task})
+            except asyncio.CancelledError:
+                current = asyncio.current_task()
+                if current is not None:
+                    while current.cancelling() > 0:
+                        current.uncancel()
+        return hash_task.result()
 
     async def cancel(self) -> None:
         # Guard against a re-entrant cancel (a double-clicked UI, a retry after
@@ -522,12 +538,13 @@ class Job:
 class JobRegistry:
     """Runs keyed by run_id, with bounded retention of finished ones."""
 
-    def __init__(self, state_dir: Path | None = None) -> None:
+    def __init__(self, state_dir: Path | None = None, *, export_root: Path | None = None) -> None:
         """*state_dir* keeps run records across restarts (see :class:`RunStore`); None keeps them in memory only.
 
         Loads the saved records (blocking, so call it at startup, not per request).
         """
         self._jobs: dict[str, Job] = {}
+        self._export_root = export_root
         self._store = RunStore(state_dir) if state_dir is not None else None
         if self._store is not None:
             for state in sorted(self._store.load(), key=lambda st: st.started_at):
@@ -553,18 +570,19 @@ class JobRegistry:
             config_dir = Path(snapshot_tmp.name)
         try:
             launch = snapshot_run_config(req, config_dir)
+            job = Job(run_id, req, launch.command, launch.cwd, self._store, export_root=self._export_root)
+            job.config_sha256 = launch.config_sha256
+            job.config_dir = launch.config_dir
+            job._snapshot_tmp = snapshot_tmp
+            job.save()  # so a restart mid-run knows the run existed
+            job._task = asyncio.create_task(job._drive())
         except Exception:
+            # Nothing will own the config copies (or the saved record) of a run that never started.
             if snapshot_tmp is not None:
                 snapshot_tmp.cleanup()
-            elif config_dir.is_dir():
-                shutil.rmtree(config_dir, ignore_errors=True)
+            if self._store is not None:
+                self._store.delete(run_id)
             raise
-        job = Job(run_id, req, launch.command, launch.cwd, self._store)
-        job.config_sha256 = launch.config_sha256
-        job.config_dir = launch.config_dir
-        job._snapshot_tmp = snapshot_tmp
-        job.save()  # so a restart mid-run knows the run existed
-        job._task = asyncio.create_task(job._drive())
         self._jobs[job.run_id] = job
         self._evict()
         return job
@@ -584,8 +602,8 @@ class JobRegistry:
         """
         return sorted((job for job in self._jobs.values() if job.holds_a_slot), key=lambda job: job.started_at)
 
-    def active_run_for_export(self, export_dir: str) -> Job | None:
-        """The active non-dry run training *export_dir*, if any.
+    def active_run_for_export(self, export_dir: str, trainer: str | None = None) -> Job | None:
+        """The active non-dry run training *export_dir* (with *trainer*, when given), if any.
 
         Compared on the real path so a symlink alias of the same export cannot
         skip the 409 that keeps a writing ``/config`` off a live trainer. Blocking
@@ -594,7 +612,7 @@ class JobRegistry:
         """
         wanted = _real_export_dir(export_dir)
         for job in self.active_runs():
-            if _real_export_dir(job.export_dir) == wanted:
+            if trainer in (None, job.req.trainer) and _real_export_dir(job.export_dir) == wanted:
                 return job
         return None
 

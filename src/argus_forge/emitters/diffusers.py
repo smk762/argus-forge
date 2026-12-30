@@ -17,6 +17,8 @@ import re
 import shlex
 from pathlib import Path
 
+from argus_cortex.fs import is_within
+
 from argus_forge.emitters.base import EmitContext, sh
 from argus_forge.manifest import caption_path
 from argus_forge.models import ForgeError, GeneratedFile
@@ -79,9 +81,13 @@ def lora_file(out_dir: Path) -> Path:
     return Path(os.path.normpath(path))
 
 
+def _may_read(ctx: EmitContext, path: Path) -> bool:
+    return ctx.read_root is None or is_within(ctx.read_root, path)
+
+
 def _caption_for(ctx: EmitContext, image_abs: str) -> str:
     sidecar = caption_path(Path(image_abs))
-    if sidecar.is_file():
+    if sidecar.is_file() and _may_read(ctx, sidecar):
         text = " ".join(sidecar.read_text(encoding="utf-8").split())
         if text:
             return text
@@ -99,6 +105,12 @@ def emit(ctx: EmitContext) -> list[GeneratedFile]:
         rel = img.relative_to(ctx.export_dir).as_posix()
         rows.append(json.dumps({"file_name": rel, "text": _caption_for(ctx, str(img))}))
     metadata = "\n".join(rows) + "\n"
+    sidecars = [caption_path(img) for img in ctx.images]
+    if refused := sum(s.is_file() and not _may_read(ctx, s) for s in sidecars):
+        ctx.warnings.append(
+            f"{refused} caption(s) ignored: the .txt is a symlink that leads outside the export root, "
+            "so those images train on the fallback prompt"
+        )
 
     # Horizontal flips are free variety for scenes/outfits but hurt identity
     # sets (faces are asymmetric), so the flag is category-aware.

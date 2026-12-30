@@ -7,6 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-30
+
+### Security
+
+- **Breaking:** `POST /run` no longer takes `SD_SCRIPTS_DIR` or `DIFFUSERS_SCRIPT` in `env`: they name the code
+  `train.sh` executes, so a caller could run a script of its choice. Either is a 400 now, and gone from the wire
+  schema; set them in the server's own environment (the train image presets `SD_SCRIPTS_DIR`). `argus-forge run --env`
+  still accepts both.
+- **Breaking:** `POST /run` no longer takes `HF_HOME` in `env` either (a 400, and gone from the wire schema).
+  `accelerate launch` reads a config file under it that can replace the training script. Set it in the server's own
+  environment; `argus-forge run --env` still accepts it.
+- **Breaking:** the trainer inherits only the variables a trainer uses (`PATH`, `HOME`, proxies, `CUDA_*`, `TORCH_*`,
+  `HF_*` with `HF_TOKEN`, `WANDB_*` and the like; `runner.is_trainer_env` is the list), not the whole environment less
+  four names. A credential under any other name no longer reaches trainer code. On the CLI, `argus-forge run
+  --pass-env NAME` passes on another variable from your shell; it refuses the suite's own credentials.
+- On the server, `POST /config` no longer follows a symlink in an export out of `--export-root`. A linked `forge/` or
+  `metadata.jsonl` is a 400 (it could overwrite any file forge can write), and the diffusers trainer ignores a linked
+  `.txt` with a warning (it returned the file's contents, in a dry run too). A linked `manifest.jsonl` is a 400 there and on `POST /inspect`:
+  values from it came back in the answer. Links inside the root, and the CLI, work as before.
+- **Breaking:** `core.forge_config`'s `caption_source_root` argument is now `export_root`.
+- `POST /run` answers 400 when `forge/` or `forge/<trainer>` is a symlink out of the export. It was a 500. The linked
+  script was never run.
+- Trainer code can no longer read forge's own environment, tokens included, from `/proc` in the container (#168).
+  Forge makes its process unreadable to its user before a run starts, and the image starts its own init. **Remove
+  `--init` / `init: true` from your deployment**: docker's init exposes the same variables, and forge logs
+  `run_parent_exposes_secrets` when it finds that. On a bare host, trainer code can still read your files.
+- A `POST /config` dry run now warns when the real write would be refused for such a link.
+
+### Changed
+
+- argus-cortex 0.24 (`>=0.24.0,<0.25`). Idempotency records read `created_at` with `parse_iso`,
+  key and request fingerprints use `sha256_hex`, the run store writes through `write_atomic`,
+  and a finished LoRA is hashed with `sha256_file`. Image and speech manifests share one
+  versioned JSON Lines reader. Unused env-name aliases (`LEGACY_ROOT_ENV`, `TRUSTED_HOSTS_ENV`,
+  `STATE_DIR_ENV`) are gone.
+
+### Fixed
+
+- With `ARGUS_FORGE_MAX_ACTIVE_RUNS` above 1, a second `POST /run` for an export and trainer that already has an active
+  run is a 409 `run_active`. Both runs used to start and write the same `output/`, overwriting each other's LoRA.
+- A run whose launch fails after its config was copied no longer leaves the copy, or a `running` record, behind.
+- The wire schema gives an omitted `target_category` the default of its modality (`voice` for speech). It gave every
+  profile `identity`, which its own speech rule refuses.
+- A 1.x manifest row that resolves to a file forge doesn't train on (under `forge/`, in a dotdir, or not a supported
+  image) counts as missing from disk, as a 2.x row already did.
+- The wire schema allows a `TargetProfile` only the categories of its own modality, as the server already did.
+- `serve`'s warning about a bind off loopback with no token no longer lists `/inspect`, `/config` and `/run` as reads
+  that stay open: they are what the 503 refuses.
+- Two exported images that share a stem (`photo.jpg` and `photo.png`) no longer share one collected `.txt`.
+  Forge warns and leaves both uncaptioned, the same rule as a basename collision.
+- Cancelling a run while forge is hashing its LoRA no longer turns a trainer exit 0 into `cancelled`.
+  The hash finishes and the run stays `succeeded` with its artifact.
+- Caption collection no longer writes through a dangling `.txt` symlink in the export, which created the link's target
+  outside it. The link is left alone and the image stays uncaptioned.
+- A run's copied kohya `train.sh` quotes the snapshot path for where it stands, so an edited launcher that writes
+  `"--config_file=$HERE/config.toml"`, or the export's absolute path, still works when the state or temp directory has a
+  space or `$` in its name.
+
 ## [0.5.1] - 2026-12-28
 
 ### Fixed
@@ -87,7 +145,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ADR-0014). The compose default for `ARGUS_GPU_LOCK_DIR` and `.env.example` change from `/tmp/argus-gpu`, and
   compose adds the container to the `argus` group (`group_add: "8120"`) so the uid-1000 forge user can lock in it.
   The suite settings file is still never mounted. A world-writable directory let any local account hold the lock
-  and stall every GPU job on the host; cortex still accepts one, with a warning.
+  and stall every GPU job on the host, so cortex 0.22 refuses one.
   **Upgrading:** create the directory with the tmpfiles.d line `d /run/argus-gpu 2770 root argus -` in
   `/etc/tmpfiles.d/argus-gpu.conf`, then `sudo systemd-tmpfiles --create /etc/tmpfiles.d/argus-gpu.conf`
   (`sudo groupadd --gid 8120 argus` first if the host lacks the group). If `.env` sets
@@ -630,7 +688,8 @@ First tagged release — the version that publishes `ghcr.io/smk762/argus-forge`
   literal string `latest` for a non-semver `v*` tag; and `latest` is no longer
   repointed by a prerelease tag.
 
-[Unreleased]: https://github.com/smk762/argus-forge/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/smk762/argus-forge/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/smk762/argus-forge/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/smk762/argus-forge/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/smk762/argus-forge/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/smk762/argus-forge/compare/v0.3.0...v0.4.0

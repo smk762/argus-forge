@@ -153,12 +153,15 @@ def test_a_key_survives_a_restart_with_a_state_dir(tmp_path: Path) -> None:
         assert len(client.get("/runs").json()) == 1
 
 
-def test_without_a_state_dir_keys_are_in_memory(tmp_path: Path) -> None:
+def test_without_a_state_dir_keys_are_in_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
     export = forge_stub(tmp_path, "kohya", "exit 0\n")
+    before = {path.relative_to(tmp_path) for path in tmp_path.rglob("*") if path.is_file()}
     with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         run_id = client.post("/run", json=_body(export), headers={KEY: "k-mem"}).json()["run_id"]
         assert client.post("/run", json=_body(export), headers={KEY: "k-mem"}).json()["run_id"] == run_id
-    assert not list(tmp_path.rglob("idempotency"))
+    after = {path.relative_to(tmp_path) for path in tmp_path.rglob("*") if path.is_file()}
+    assert after == before
 
 
 def test_an_expired_key_is_pruned_but_never_while_its_run_is_active(tmp_path: Path) -> None:
@@ -197,6 +200,19 @@ async def test_prune_drops_only_expired_records_whose_run_is_over(tmp_path: Path
     assert {p.stem for p in (tmp_path / "idempotency").glob("*.json")} == kept
     # And a fresh store loads exactly what is left.
     assert set(IdempotencyStore(tmp_path, clock=lambda: now)._records) == kept
+
+
+def test_an_unreadable_created_at_counts_as_expired_and_a_naive_one_is_utc() -> None:
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    store = IdempotencyStore(None, retention_s=3600, clock=lambda: now)
+    bad = store.new_record(key_hash("bad"), "a" * 32, "f")
+    bad.created_at = "not-a-timestamp"
+    assert store.expired(bad)
+    naive = store.new_record(key_hash("naive"), "b" * 32, "f")
+    naive.created_at = "2026-01-01T00:30:00"
+    assert not store.expired(naive)
+    naive.created_at = "2025-12-31T22:00:00"
+    assert store.expired(naive)
 
 
 def test_a_key_whose_run_was_evicted_is_409_not_a_second_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -291,3 +307,10 @@ def test_a_key_record_is_fsynced_before_its_rename_and_the_rename_after(
     store.save(record)
     assert calls == ["fsync-file", "replace", "fsync-dir"]
     assert IdempotencyStore(tmp_path).get(key_hash("k")) == record
+
+
+def test_key_hash_handles_non_ascii_keys() -> None:
+    import hashlib
+
+    assert key_hash("café") == hashlib.sha256("café".encode()).hexdigest()
+    assert key_hash("ascii-key") == hashlib.sha256(b"ascii-key").hexdigest()

@@ -20,6 +20,7 @@ from typing import Literal
 # Re-exported: the rest of forge (and consumers) import the taxonomy from here.
 from argus_cortex.provenance import Provenance
 from argus_cortex.taxonomy import (  # noqa: F401
+    SPEECH_CATEGORIES,
     TARGET_CATEGORIES,
     TARGET_STYLES,
     TargetCategory,
@@ -100,11 +101,8 @@ CAPTION_EXT = ".txt"
 # say. Named here (not in the server module) so the CLI can talk about them without importing FastAPI.
 PATH_MAP_ENV = PATH_MAP.name
 ARGUS_ROOT_ENV = EXPORT_ROOT.name
-LEGACY_ROOT_ENV = EXPORT_ROOT.aliases[0]
 READONLY_ENV = READONLY.name
 CORS_ORIGINS_ENV = CORS_ORIGINS.name
-TRUSTED_HOSTS_ENV = TRUSTED_HOSTS.name
-STATE_DIR_ENV = STATE_DIR.name
 IDEMPOTENCY_RETENTION_ENV = IDEMPOTENCY_RETENTION_S.name
 MAX_ACTIVE_RUNS_ENV = MAX_ACTIVE_RUNS.name
 API_TOKEN_ENV = API_TOKEN.name
@@ -488,15 +486,20 @@ class ForgeResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
-# The only keys a run's caller-supplied ``env`` may set: where the trainer
-# checkout lives (each emitted train.sh reads exactly one of the first two) and
-# which GPU / model cache it uses. Anything else, loader and interpreter hooks
-# above all (``LD_*``, ``BASH_ENV``, ``ENV``, ``PATH``, ``PYTHON*``), could
-# change what code runs, so ``runner.prepare_run`` refuses it. A CLI user who
-# needs more sets it in their own shell, which the run inherits.
-RUN_ENV_KEYS: frozenset[str] = frozenset(
-    {"SD_SCRIPTS_DIR", "DIFFUSERS_SCRIPT", "CUDA_VISIBLE_DEVICES", "HF_HOME", "HF_HUB_OFFLINE"}
-)
+# The only keys a run's caller-supplied ``env`` may set: which GPU it uses
+# and whether it may download. Anything else, loader and interpreter hooks above all
+# (``LD_*``, ``BASH_ENV``, ``ENV``, ``PATH``, ``PYTHON*``), could change what
+# code runs, so ``runner.prepare_run`` refuses it. A CLI user who needs more
+# sets it in their own shell and names it with ``run --pass-env``.
+RUN_ENV_KEYS: frozenset[str] = frozenset({"CUDA_VISIBLE_DEVICES", "HF_HUB_OFFLINE"})
+
+# Where the trainer checkout lives (each emitted train.sh reads exactly one), and
+# HF_HOME: ``accelerate launch`` reads ``$HF_HOME/accelerate/default_config.yaml``,
+# whose ``training_script`` replaces the forged one.
+# They choose the code a run executes, so they come from the environment of the
+# process that runs it (the server's own, or the CLI user's shell or ``--env``),
+# never from a request.
+TRAINER_SCRIPT_ENV_KEYS: frozenset[str] = frozenset({"SD_SCRIPTS_DIR", "DIFFUSERS_SCRIPT", "HF_HOME"})
 
 # Filename stem for a forged LoRA. Path separators and ``..`` would let a caller
 # steer trainer writes (and OneTrainer's output_model_destination) outside output/.
@@ -509,10 +512,9 @@ class RunRequest(BaseModel):
 
     export_dir: str
     trainer: TrainerId
-    # Extra environment for the trainer process — typically where its checkout
-    # lives, e.g. {"SD_SCRIPTS_DIR": "/home/you/kohya-ss/sd-scripts"} for kohya
-    # or {"DIFFUSERS_SCRIPT": "/home/you/.../train_...py"} for diffusers.
-    # Keys outside RUN_ENV_KEYS are refused.
+    # Extra environment for the trainer process, e.g. {"CUDA_VISIBLE_DEVICES": "1"}.
+    # Keys outside RUN_ENV_KEYS are refused; those that choose the trainer code
+    # (TRAINER_SCRIPT_ENV_KEYS) are the server's own settings.
     env: dict[str, str] = Field(
         default_factory=dict,
         json_schema_extra={"propertyNames": {"enum": sorted(RUN_ENV_KEYS)}},
@@ -676,14 +678,44 @@ WIRE_TITLE = "argus-forge wire contract"
 
 def _speech_backend_schema(schema: dict) -> dict:
     """JSON Schema cannot see TargetProfile's speech before-validator: a speech
-    profile that omits ``target_backend`` is ``None``, not the image default ``sdxl``.
+    profile that omits ``target_backend`` is ``None``, not the image default ``sdxl``,
+    and one that omits ``target_category`` is ``voice``, not ``identity``.
+
+    Enforce the rule with actual constraints rather than non-enforced ``default``
+    annotations: speech-branch allows only null or a known TTS family, image-branch
+    requires a non-null string backend. Each branch also allows only its own
+    modality's categories, the pairing TargetProfile's after-validator enforces.
     """
     profile = schema.get("$defs", {}).get("TargetProfile")
     if not isinstance(profile, dict):
         return schema
     profile["if"] = {"properties": {"modality": {"const": "speech"}}, "required": ["modality"]}
-    profile["then"] = {"properties": {"target_backend": {"default": None}}}
-    profile["else"] = {"properties": {"target_backend": {"default": "sdxl"}}}
+    profile["then"] = {
+        "properties": {
+            "target_backend": {
+                "anyOf": [
+                    {"type": "null"},
+                    {"enum": ["qwen3-tts", "xtts-v2"], "type": "string"},
+                ],
+                "default": None,
+            },
+            "target_category": {"enum": list(SPEECH_CATEGORIES), "default": "voice"},
+        }
+    }
+    profile["else"] = {
+        "properties": {
+            "target_backend": {"type": "string", "default": "sdxl"},
+            "target_category": {"enum": list(TARGET_CATEGORIES), "default": "identity"},
+        }
+    }
+    props = profile.get("properties")
+    for name in ("target_backend", "target_category"):
+        if isinstance(props, dict) and isinstance(props.get(name), dict):
+            # The Pydantic field default is the image one. Applying it to a speech
+            # profile that omitted the key would fill "sdxl" or "identity", which
+            # the then-branch then rejects. Leave the property without a default and
+            # put the modality defaults on the if/then branches instead.
+            props[name] = {k: v for k, v in props[name].items() if k != "default"}
     return schema
 
 

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from conftest import PNG_1PX, ExportFactory, decollided_export
+from pydantic import ValidationError
 
 from argus_forge.core import forge_config, parse_path_map, slugify
 from argus_forge.models import ForgeError, ForgeRequest, ParamOverrides
@@ -17,10 +18,16 @@ def test_slugify() -> None:
     assert slugify("--") == "dataset"
 
 
-@pytest.mark.parametrize("name", ["../escape", "a/b", "a\\b", ".", "..", ""])
+@pytest.mark.parametrize("name", ["../escape", "a/b", "a\\b", ".", ".."])
 def test_output_name_refuses_a_path(name: str) -> None:
-    with pytest.raises(Exception, match="output_name"):
+    with pytest.raises(ValidationError, match="must be a file name, not a path"):
         ForgeRequest(export_dir="/data/exp", trainer="kohya", output_name=name)
+
+
+def test_output_name_refuses_an_empty_name() -> None:
+    with pytest.raises(ValidationError) as caught:
+        ForgeRequest(export_dir="/data/exp", trainer="kohya", output_name="")
+    assert [e["loc"] for e in caught.value.errors()] == [("output_name",)]
 
 
 def test_kohya_emits_valid_toml(export_factory: ExportFactory) -> None:
@@ -218,6 +225,79 @@ def test_basename_collision_warns_and_skips_caption(tmp_path: Path) -> None:
     # Neither source caption may be paired with the ambiguous pixels.
     assert not (export / "IMG_0001.txt").exists()
     assert result.captions_collected == 0
+
+
+def _stem_collision_export(tmp_path: Path) -> Path:
+    """Two exported images share a stem, so kohya/lens would read one ``photo.txt``."""
+    export = tmp_path / "stems"
+    export.mkdir()
+    rows = []
+    for folder, ext, caption in (("a", ".jpg", "caption jpg"), ("b", ".png", "caption png")):
+        src = tmp_path / "sources" / folder / f"photo{ext}"
+        src.parent.mkdir(parents=True)
+        src.write_bytes(PNG_1PX)
+        src.with_suffix(".txt").write_text(caption, encoding="utf-8")
+        dest_rel = f"photo{ext}"
+        (export / dest_rel).write_bytes(PNG_1PX)
+        rows.append(
+            {
+                "manifest_version": "2.0",
+                "rel_path": f"{folder}/photo{ext}",
+                "abs_path": str(src),
+                "exported_path": dest_rel,
+            }
+        )
+    (export / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    return export
+
+
+def test_stem_collision_warns_and_skips_caption(tmp_path: Path) -> None:
+    export = _stem_collision_export(tmp_path)
+    result = forge_config(ForgeRequest(export_dir=str(export), trainer="kohya"))
+    collision_warnings = [w for w in result.warnings if "caption sidecar collision" in w]
+    assert len(collision_warnings) == 1
+    assert "photo.jpg" in collision_warnings[0] and "photo.png" in collision_warnings[0]
+    # One sidecar cannot describe both images; leave both uncaptioned.
+    assert not (export / "photo.txt").exists()
+    assert result.captions_collected == 0
+    assert (export / "photo.jpg").is_file() and (export / "photo.png").is_file()
+
+
+def test_stem_collision_preserves_full_image_list_for_emitters(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    from argus_forge.server import create_app
+
+    export = _stem_collision_export(tmp_path)
+    # Add a non-colliding image in a nested folder so both diffusers' per-image
+    # metadata.jsonl and kohya's per-directory subsets depend on the full scan.
+    extra_dir = export / "other"
+    extra_dir.mkdir()
+    (extra_dir / "solo.png").write_bytes(PNG_1PX)
+    (extra_dir / "solo.txt").write_text("solo caption", encoding="utf-8")
+
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
+        df_resp = client.post(
+            "/config",
+            json={"export_dir": str(export), "trainer": "diffusers", "dry_run": True},
+        )
+        assert df_resp.status_code == 200
+        df = df_resp.json()
+        assert df["dataset"]["image_count"] == 3
+        metadata = next(f["content"] for f in df["files"] if f["name"] == "metadata.jsonl")
+        records = {row["file_name"]: row["text"] for row in (json.loads(line) for line in metadata.splitlines())}
+        assert set(records) == {"other/solo.png", "photo.jpg", "photo.png"}
+        assert records["other/solo.png"] == "solo caption"
+
+        kohya_resp = client.post(
+            "/config",
+            json={"export_dir": str(export), "trainer": "kohya", "dry_run": True},
+        )
+        assert kohya_resp.status_code == 200
+        kohya = kohya_resp.json()
+        dataset_toml = tomllib.loads(next(f["content"] for f in kohya["files"] if f["name"].endswith("dataset.toml")))
+        subset_dirs = {sub["image_dir"] for sub in dataset_toml["datasets"][0]["subsets"]}
+        assert subset_dirs == {str(export), str(extra_dir)}
 
 
 def test_no_collision_for_preserved_structure(export_factory: ExportFactory) -> None:

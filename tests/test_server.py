@@ -125,6 +125,19 @@ def test_run_starts_and_returns_run_id(client: TestClient, tmp_path: Path) -> No
     assert body["status"] in {"running", "succeeded"}
 
 
+def test_an_anonymous_run_never_executes_the_forged_script(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """POST /run is code execution on the host: without the service token the script must not start (ADR-0011)."""
+    monkeypatch.setenv("ARGUS_FORGE_API_TOKEN", "forge-test-token-not-real")
+    marker = tmp_path / "ran"
+    export = forge_stub(tmp_path, "kohya", f"touch '{marker}'\n")
+    with TestClient(create_app(export_root=str(tmp_path))) as c:
+        resp = c.post("/run", json={"export_dir": str(export), "trainer": "kohya"})
+        if resp.is_success:  # it started: let it end, so the marker says whether it ran
+            _wait_terminal(c, resp.json()["run_id"])
+    assert not marker.exists(), "an anonymous request ran the forged script"
+    assert resp.status_code == 401
+
+
 def test_run_missing_config_is_400(client: TestClient, tmp_path: Path) -> None:
     export = tmp_path / "exp"
     export.mkdir()
@@ -150,6 +163,23 @@ def test_run_blocked_env_is_400(client: TestClient, tmp_path: Path, key: str) ->
     directory holding its own ./bash replaces the forged script entirely."""
     export = forge_stub(tmp_path, "kohya", "echo hi\n")
     resp = client.post("/run", json={"export_dir": str(export), "trainer": "kohya", "env": {key: "/x"}})
+    assert resp.status_code == 400
+    assert key in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("key", ["SD_SCRIPTS_DIR", "DIFFUSERS_SCRIPT", "HF_HOME"])
+def test_run_refuses_a_caller_chosen_trainer_script(client: TestClient, tmp_path: Path, key: str) -> None:
+    """These choose the code train.sh executes (HF_HOME through accelerate's config file), so they come from the
+    server's own environment, never a request."""
+    marker = tmp_path / "ran"
+    evil = tmp_path / "evil"
+    evil.mkdir()
+    (evil / "train.sh").write_text(f"touch {marker}\n", encoding="utf-8")
+    export = forge_stub(tmp_path, "kohya", f'bash "${key}/train.sh"\n')
+    resp = client.post("/run", json={"export_dir": str(export), "trainer": "kohya", "env": {key: str(evil)}})
+    if resp.is_success:
+        _wait_terminal(client, resp.json()["run_id"])
+    assert not marker.exists(), "the request chose the script that ran"
     assert resp.status_code == 400
     assert key in resp.json()["detail"]
 
@@ -222,7 +252,7 @@ def test_failed_launch_reports_the_reason(client: TestClient, tmp_path: Path) ->
     polled RunState, not only in the event stream."""
     export = forge_stub(tmp_path, "kohya", "echo hi\n")
     run_id = client.post(
-        "/run", json={"export_dir": str(export), "trainer": "kohya", "env": {"HF_HOME": "a\x00b"}}
+        "/run", json={"export_dir": str(export), "trainer": "kohya", "env": {"HF_HUB_OFFLINE": "a\x00b"}}
     ).json()["run_id"]
     final = _wait_terminal(client, run_id)
     assert final["status"] == "failed"
@@ -870,14 +900,14 @@ def test_empty_manifest_abs_path_is_not_a_500(client: TestClient, tmp_path: Path
     assert resp.json()["files"]
 
 
-def test_caption_source_root_is_not_a_request_field() -> None:
+def test_the_export_root_fence_is_not_a_request_field() -> None:
     """The caption fence is a server-side argument, never wire input: a request
     that could name its own containment root could also widen it to "/"."""
     from argus_forge.models import ForgeRequest
 
-    assert "caption_source_root" not in ForgeRequest.model_fields
-    req = ForgeRequest(export_dir="/x", trainer="kohya", caption_source_root="/")
-    assert not hasattr(req, "caption_source_root")
+    assert "export_root" not in ForgeRequest.model_fields
+    req = ForgeRequest(export_dir="/x", trainer="kohya", export_root="/")
+    assert not hasattr(req, "export_root")
 
 
 @pytest.mark.parametrize("via", ["arg", "env"])
@@ -920,3 +950,130 @@ def test_a_writing_config_touches_the_export_root_off_the_event_loop(
     resp = client.post("/config", json={"export_dir": str(export), "trainer": "kohya"})
     assert resp.status_code == 200
     assert on_loop == [False]  # resolved once, in a worker thread
+
+
+def test_a_dangling_caption_symlink_is_not_written_through(tmp_path: Path, export_factory: ExportFactory) -> None:
+    """The export's contents are untrusted: a .txt link in it must not let /config create a file outside it."""
+    root = tmp_path / "root"
+    export = export_factory(n=2, source_captions=2, name="root/exp")
+    outside = tmp_path / "outside.txt"
+    (export / "img_000.txt").symlink_to(outside)
+    # The factory writes the sources beside the root, so fence at tmp_path: only the link is under test.
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
+        resp = client.post("/config", json={"export_dir": str(root / "exp"), "trainer": "kohya"})
+    assert resp.status_code == 200, resp.text
+    assert not outside.exists()
+    assert (export / "img_000.txt").is_symlink()
+    assert resp.json()["captions_collected"] == 1  # the other image still gets its caption
+    assert (export / "img_001.txt").read_text(encoding="utf-8") == "source caption 1"
+
+
+@pytest.mark.parametrize("trainer", ["diffusers", "kohya", "onetrainer"])
+@pytest.mark.parametrize("link", ["forge", "forge/{trainer}", "metadata.jsonl"])
+def test_config_does_not_write_through_a_symlink_out_of_the_root(
+    tmp_path: Path, export_factory: ExportFactory, trainer: str, link: str
+) -> None:
+    """The export's contents are untrusted: a link in it must not aim /config's writes at the rest of the host."""
+    export = export_factory(n=2, captions=2, name="root/exp")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    planted = export / link.format(trainer=trainer)
+    planted.parent.mkdir(exist_ok=True)
+    if link == "metadata.jsonl":
+        (outside / "victim").write_text("precious", encoding="utf-8")
+        planted.symlink_to(outside / "victim")
+    else:
+        planted.symlink_to(outside)
+    before = {p: p.read_bytes() for p in outside.rglob("*") if p.is_file()}
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path / "root"))) as client:
+        resp = client.post("/config", json={"export_dir": str(export), "trainer": trainer})
+    assert {p: p.read_bytes() for p in outside.rglob("*") if p.is_file()} == before
+    if link == "metadata.jsonl" and trainer != "diffusers":  # the others never write that file
+        assert resp.status_code == 200, resp.text
+        return
+    assert resp.status_code == 400
+    assert "outside the export root" in resp.json()["detail"] and str(outside) not in resp.text
+    assert not list(export.rglob("train.sh"))  # refused before the first write
+
+
+@pytest.mark.parametrize("target", ["outside", "root/configs"])
+def test_a_dry_run_warns_when_the_real_write_would_be_refused(
+    tmp_path: Path, export_factory: ExportFactory, target: str
+) -> None:
+    export = export_factory(n=2, captions=2, name="root/exp")
+    linked = tmp_path / target
+    linked.mkdir()
+    (export / "forge").symlink_to(linked)
+    body = {"export_dir": str(export), "trainer": "kohya"}
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path / "root"))) as client:
+        dry = client.post("/config", json={**body, "dry_run": True})
+        real = client.post("/config", json=body)
+    assert dry.status_code == 200, dry.text
+    warned = [w for w in dry.json()["warnings"] if "would be refused" in w]
+    assert bool(warned) == (real.status_code == 400) == (target == "outside")
+    assert str(linked) not in dry.text
+
+
+def test_config_writes_through_a_symlink_that_stays_in_the_root(tmp_path: Path, export_factory: ExportFactory) -> None:
+    export = export_factory(n=2, captions=2, name="root/exp")
+    configs = tmp_path / "root" / "configs"
+    configs.mkdir()
+    (export / "forge").symlink_to(configs)
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path / "root"))) as client:
+        assert client.post("/config", json={"export_dir": str(export), "trainer": "diffusers"}).status_code == 200
+    assert (configs / "diffusers" / "train.sh").is_file()
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_config_does_not_return_a_file_linked_from_outside_the_root(
+    tmp_path: Path, export_factory: ExportFactory, dry_run: bool
+) -> None:
+    """diffusers inlines each .txt into metadata.jsonl, which the answer carries."""
+    export = export_factory(n=3, captions=1, name="root/exp")
+    (tmp_path / "secret").write_text("hunter2", encoding="utf-8")
+    (tmp_path / "root" / "shared.txt").write_text("a shared caption", encoding="utf-8")
+    (export / "img_001.txt").symlink_to(tmp_path / "secret")
+    (export / "img_002.txt").symlink_to(tmp_path / "root" / "shared.txt")
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path / "root"))) as client:
+        resp = client.post("/config", json={"export_dir": str(export), "trainer": "diffusers", "dry_run": dry_run})
+    assert resp.status_code == 200, resp.text
+    assert "hunter2" not in resp.text
+    assert "caption 0" in resp.text and "a shared caption" in resp.text
+    assert any(w.startswith("1 caption(s) ignored") for w in resp.json()["warnings"])
+
+
+@pytest.mark.parametrize("route", ["/config", "/inspect"])
+@pytest.mark.parametrize("inside", [True, False])
+def test_a_manifest_linked_from_outside_the_root_is_refused(
+    tmp_path: Path, export_factory: ExportFactory, route: str, inside: bool
+) -> None:
+    """Its target profile and paths come back in the answer, so it is as fenced as a caption."""
+    export = export_factory(n=2, captions=2, name="root/exp")
+    manifest = tmp_path / ("root/shared.jsonl" if inside else "private.jsonl")
+    row = {"manifest_version": "1.0", "rel_path": "img_000.png", "abs_path": "/x/img_000.png"}
+    row["target_profile"] = {"checkpoint": "/hunter2.safetensors"}
+    manifest.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    (export / "manifest.jsonl").unlink()
+    (export / "manifest.jsonl").symlink_to(manifest)
+    body = {"export_dir": str(export)}
+    if route == "/config":
+        body |= {"trainer": "kohya", "dry_run": True}
+    with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path / "root"))) as client:
+        resp = client.post(route, json=body)
+    assert resp.status_code == (200 if inside else 400), resp.text
+    assert ("hunter2" in resp.text) is inside
+    if not inside:
+        assert "outside the export root" in resp.json()["detail"] and str(manifest) not in resp.text
+
+
+def test_the_cli_follows_links_out_of_the_export(tmp_path: Path, export_factory: ExportFactory) -> None:
+    """No fence on the operator's own shell: a forge/ kept elsewhere on purpose works."""
+    from argus_forge.core import forge_config
+    from argus_forge.models import ForgeRequest
+
+    export = export_factory(n=2, captions=2)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (export / "forge").symlink_to(elsewhere)
+    forge_config(ForgeRequest(export_dir=str(export), trainer="diffusers"))
+    assert (elsewhere / "diffusers" / "train.sh").is_file()

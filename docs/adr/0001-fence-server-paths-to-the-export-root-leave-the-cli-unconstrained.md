@@ -50,7 +50,7 @@ No alternatives are recorded.
 - `core.collect_captions` refuses a manifest caption source outside the root before any existence check, and counts
   every such row as refused whether or not a file exists there (smk762/argus-forge#51).
 - The CLI passes no root: it is unconstrained by design (CLAUDE.md "Facts the code doesn't make obvious";
-  `core.forge_config`, `caption_source_root=None`).
+  `core.forge_config`, `export_root=None`).
 - Checked by `test_server::test_traversal_escape_is_refused`, `::test_symlink_plus_dotdot_cannot_escape_the_root`,
   `::test_absolute_path_outside_the_root_is_refused` and `::test_caption_sources_outside_the_root_are_refused`
   (INVARIANTS.md).

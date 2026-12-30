@@ -760,10 +760,7 @@
           "propertyNames": {
             "enum": [
               "CUDA_VISIBLE_DEVICES",
-              "DIFFUSERS_SCRIPT",
-              "HF_HOME",
-              "HF_HUB_OFFLINE",
-              "SD_SCRIPTS_DIR"
+              "HF_HUB_OFFLINE"
             ]
           },
           "title": "Env",
@@ -946,7 +943,18 @@
       "else": {
         "properties": {
           "target_backend": {
-            "default": "sdxl"
+            "default": "sdxl",
+            "type": "string"
+          },
+          "target_category": {
+            "default": "identity",
+            "enum": [
+              "identity",
+              "wardrobe",
+              "pose_composition",
+              "setting",
+              "concept"
+            ]
           }
         }
       },
@@ -991,7 +999,6 @@
               "type": "null"
             }
           ],
-          "default": "sdxl",
           "title": "Target Backend"
         },
         "target_category": {
@@ -1016,7 +1023,6 @@
               "type": "string"
             }
           ],
-          "default": "identity",
           "title": "Target Category"
         },
         "target_style": {
@@ -1032,7 +1038,28 @@
       "then": {
         "properties": {
           "target_backend": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "enum": [
+                  "qwen3-tts",
+                  "xtts-v2"
+                ],
+                "type": "string"
+              }
+            ],
             "default": null
+          },
+          "target_category": {
+            "default": "voice",
+            "enum": [
+              "voice",
+              "accent",
+              "language",
+              "speaking_style"
+            ]
           }
         }
       },

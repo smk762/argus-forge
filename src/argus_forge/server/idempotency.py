@@ -32,17 +32,17 @@ extra: stdlib, structlog, pydantic and argus-cortex's base package only.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
 import structlog
-from argus_cortex import utc_now
+from argus_cortex import parse_iso, utc_now
 from argus_cortex.fs import write_atomic
+from argus_cortex.hashing import sha256_hex
 from pydantic import BaseModel, ValidationError
 
 from argus_forge.declared import IDEMPOTENCY_RETENTION_S
@@ -72,13 +72,13 @@ def valid_key(key: str) -> bool:
 
 def key_hash(key: str) -> str:
     """The sha256 a key is stored and looked up under (the raw key is never persisted)."""
-    return hashlib.sha256(key.encode("ascii")).hexdigest()
+    return sha256_hex(key.encode("utf-8"))
 
 
 def request_fingerprint(req: RunRequest) -> str:
     """sha256 over the validated request, canonically dumped (sorted keys, no whitespace)."""
     canonical = json.dumps(req.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return sha256_hex(canonical.encode("utf-8"))
 
 
 def env_retention_s() -> float:
@@ -167,12 +167,9 @@ class IdempotencyStore:
 
     def expired(self, record: IdempotencyRecord) -> bool:
         """Older than the retention window (an unreadable timestamp counts as expired)."""
-        try:
-            created = datetime.fromisoformat(record.created_at)
-        except ValueError:
+        created = parse_iso(record.created_at)
+        if created is None:
             return True
-        if created.tzinfo is None:
-            created = created.replace(tzinfo=UTC)
         return (self.clock() - created).total_seconds() > self.retention_s
 
     async def prune(self, active: Callable[[str], bool]) -> None:

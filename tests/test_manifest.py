@@ -218,6 +218,29 @@ def test_manifest_1x_nested_preserved_structure_resolves(export_factory: ExportF
     assert info.missing_from_disk == 0
 
 
+@pytest.mark.parametrize("rel", ["forge/x.png", ".cache/x.png", "x.gif"])
+def test_manifest_1x_row_outside_the_dataset_view_counts_missing(tmp_path: Path, rel: str) -> None:
+    """The legacy probe follows find_images too: a file it excludes is missing, not present."""
+    export = tmp_path / "legacy_odd"
+    (export / rel).parent.mkdir(parents=True)
+    (export / rel).write_bytes(PNG_1PX)
+    (export / "keep.png").write_bytes(PNG_1PX)
+    rows = [{"manifest_version": "1.0", "rel_path": r, "abs_path": f"/s/{r}"} for r in ("keep.png", rel)]
+    (export / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    info, _ = inspect_export(export)
+    assert (info.image_count, info.missing_from_disk) == (1, 1)
+    if rel == "x.gif":
+        return
+    # An unrelated image with that basename is not this row's: claiming it would pair it with the wrong caption.
+    (export / "x.png").write_bytes(PNG_1PX)
+    info, _ = inspect_export(export)
+    assert (info.image_count, info.missing_from_disk) == (2, 1)
+    # Flattened (nothing at rel_path), the row does land at its basename.
+    (export / rel).unlink()
+    info, _ = inspect_export(export)
+    assert (info.image_count, info.missing_from_disk) == (2, 0)
+
+
 def test_scan_export_exposes_reusable_resolved_and_images(export_factory: ExportFactory) -> None:
     """scan_export returns the resolved + images it already built (so forge_config
     resolves and walks the tree once), and its summary view equals inspect_export."""
@@ -246,6 +269,13 @@ def test_manifest_bad_row_reports_line(tmp_path: Path) -> None:
     path = tmp_path / "manifest.jsonl"
     path.write_text('{"manifest_version": "1.0", "rel_path": "a.png", "abs_path": "/a.png"}\nnot json\n')
     with pytest.raises(ForgeError, match="manifest.jsonl:2"):
+        read_manifest(path)
+
+
+def test_manifest_undecodable_bytes_raises_forge_error_with_line(tmp_path: Path) -> None:
+    path = tmp_path / "manifest.jsonl"
+    path.write_bytes(b'{"manifest_version": "1.0", "rel_path": "a.png", "abs_path": "/a.png"}\n\xff\xfe\n')
+    with pytest.raises(ForgeError, match="manifest.jsonl:2: unreadable manifest row"):
         read_manifest(path)
 
 

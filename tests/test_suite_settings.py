@@ -1,7 +1,7 @@
 """The suite settings file (argus_cortex.settings) and the suite's /health contract.
 
 Forge reads shared settings through cortex but never copies the suite file into
-``os.environ``: the trainer inherits the server's environment, and the file is
+``os.environ``: the trainer inherits part of the server's environment, and the file is
 where the suite's tokens live.
 """
 
@@ -81,8 +81,8 @@ def test_trainer_gets_nothing_from_the_suite_file(tmp_path: Path, monkeypatch: p
 
 
 def test_forge_never_applies_the_suite_file_to_the_environment() -> None:
-    """``settings.apply()`` copies every suite-file value, tokens included, into ``os.environ``, which the
-    trainer inherits (less only :data:`~argus_forge.runner.SECRET_ENV_KEYS`). Forge must not call it."""
+    """``settings.apply()`` copies every suite-file value, tokens included, into ``os.environ``, from which the
+    trainer inherits what :func:`~argus_forge.runner.is_trainer_env` lists (``HF_TOKEN`` among it). Forge must not call it."""
     offenders = []
     for path in sorted(SRC.rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):

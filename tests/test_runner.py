@@ -1,16 +1,22 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import errno
 import os
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from argus_cortex.gpu import NullCoordinator
 from conftest import forge_stub
+from fastapi.testclient import TestClient
 
+from argus_forge.declared import SETTINGS
 from argus_forge.models import ForgeError, RunEvent, RunRequest
-from argus_forge.runner import RUNNABLE_TRAINERS, astream_run, prepare_run
+from argus_forge.runner import RUNNABLE_TRAINERS, _open_output_pipe, astream_run, child_env, prepare_run
+from argus_forge.server import create_app
 
 
 async def _collect(req: RunRequest, **kw: str) -> list[RunEvent]:
@@ -46,8 +52,8 @@ async def test_run_dry_run_does_not_execute(tmp_path: Path) -> None:
 
 
 async def test_run_passes_env_through(tmp_path: Path) -> None:
-    export = forge_stub(tmp_path, "kohya", 'echo "val=$HF_HOME"\n')
-    events = await _collect(RunRequest(export_dir=str(export), trainer="kohya", env={"HF_HOME": "xyz"}))
+    export = forge_stub(tmp_path, "kohya", 'echo "val=$HF_HUB_OFFLINE"\n')
+    events = await _collect(RunRequest(export_dir=str(export), trainer="kohya", env={"HF_HUB_OFFLINE": "xyz"}))
     assert "val=xyz" in [e.message for e in events if e.type == "log"]
 
 
@@ -106,7 +112,7 @@ async def test_launch_failure_yields_terminal_error(tmp_path: Path) -> None:
     makes create_subprocess_exec raise ValueError), the stream ends with a
     terminal `error` event and no exception escapes."""
     export = forge_stub(tmp_path, "kohya", "echo hi\n")
-    events = await _collect(RunRequest(export_dir=str(export), trainer="kohya", env={"HF_HOME": "a\x00b"}))
+    events = await _collect(RunRequest(export_dir=str(export), trainer="kohya", env={"HF_HUB_OFFLINE": "a\x00b"}))
     assert events[0].type == "start"
     assert events[-1].type == "error"
     assert not any(e.type == "exit" for e in events)
@@ -150,7 +156,7 @@ def test_prepare_run_rejects_exec_hijacking_env(tmp_path: Path, key: str) -> Non
 
 def test_prepare_run_accepts_the_allowlisted_env(tmp_path: Path) -> None:
     export = forge_stub(tmp_path, "kohya", "echo hi\n")
-    env = {"SD_SCRIPTS_DIR": "/opt/sd-scripts", "CUDA_VISIBLE_DEVICES": "0", "HF_HOME": "/cache"}
+    env = {"HF_HUB_OFFLINE": "1", "CUDA_VISIBLE_DEVICES": "0"}
     prepare_run(RunRequest(export_dir=str(export), trainer="kohya", env=env))
 
 
@@ -162,23 +168,80 @@ async def test_disallowed_env_never_reaches_the_trainer_even_when_validation_is_
     hook.write_text('echo "hooked"\n', encoding="utf-8")
     monkeypatch.delenv("BASH_ENV", raising=False)
     monkeypatch.delenv("FORGE_INJECTED", raising=False)
-    export = forge_stub(tmp_path, "kohya", 'echo "inj=${FORGE_INJECTED:-unset} hf=$HF_HOME"\n')
+    export = forge_stub(tmp_path, "kohya", 'echo "inj=${FORGE_INJECTED:-unset} gpu=$CUDA_VISIBLE_DEVICES"\n')
     req = RunRequest(
         export_dir=str(export),
         trainer="kohya",
-        env={"BASH_ENV": str(hook), "FORGE_INJECTED": "yes", "HF_HOME": "/cache"},
+        env={"BASH_ENV": str(hook), "FORGE_INJECTED": "yes", "CUDA_VISIBLE_DEVICES": "7"},
     )
     script = export / "forge" / "kohya" / "train.sh"
     events = await _collect(req, resolved=(["bash", str(script)], str(script.parent)))
-    assert [e.message for e in events if e.type == "log"] == ["inj=unset hf=/cache"]
+    assert [e.message for e in events if e.type == "log"] == ["inj=unset gpu=7"]
 
 
-async def test_trainer_does_not_inherit_suite_secrets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ARGUS_GPU_BROKER_TOKEN", "s3cret")
-    monkeypatch.setenv("FORGE_TEST_VISIBLE", "yes")
-    export = forge_stub(tmp_path, "kohya", 'echo "tok=${ARGUS_GPU_BROKER_TOKEN:-unset} vis=$FORGE_TEST_VISIBLE"\n')
-    events = await _collect(RunRequest(export_dir=str(export), trainer="kohya"))
-    assert "tok=unset vis=yes" in [e.message for e in events if e.type == "log"]
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "ARGUS_GPU_BROKER_TOKEN",
+        "ARGUS_ADMIN_TOKEN",
+        "AI_AUDIT_API_TOKEN",
+        "AI_AUDIT_AGENT_TOKEN",
+        "ARGUS_LENS_API_TOKEN",
+        "AUDIT_WORK_OPUS",
+        "CORTEX_S3_SECRET_KEY",
+        "CORTEX_PG_URL",
+        # Declared secret by echo, scout, herald and mint.
+        "ARGUS_ECHO_CLONE_TOKENS",
+        "ARGUS_SCOUT_BACKUPS_AUTH",
+        "ARGUS_HERALD_REVIEW_WEBHOOK",
+        "ARGUS_MINT_RPC_URL",
+    ],
+)
+async def test_trainer_does_not_inherit_suite_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, secret: str
+) -> None:
+    monkeypatch.setenv(secret, "s3cret")
+    kept = {"HF_TOKEN": "hf", "NCCL_DEBUG": "INFO", "SD_SCRIPTS_DIR": "/opt/sd-scripts"}
+    for name, value in kept.items():
+        monkeypatch.setenv(name, value)
+    shown = " ".join(f"{name}=${{{name}:-unset}}" for name in (secret, *kept))
+    export = forge_stub(tmp_path, "kohya", f'echo "{shown}"\n')
+    # GPU leasing is not under test: this coordinator grants at once.
+    req = RunRequest(export_dir=str(export), trainer="kohya")
+    events = [ev async for ev in astream_run(req, coordinator=NullCoordinator())]
+    expected = " ".join([f"{secret}=unset", *(f"{name}={value}" for name, value in kept.items())])
+    assert expected in [e.message for e in events if e.type == "log"]
+
+
+async def test_trainer_inherits_only_the_allowlist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A credential whose name says nothing about it stays with the server: the trainer gets listed names only."""
+    unlisted = ["DATABASE_URL", "NEWSVC_LOGIN", "ARGUS_STORE_DSN", "FORGE_TEST_UNLISTED"]
+    for name in unlisted:
+        monkeypatch.setenv(name, "postgres://u:s3cret@db/argus")
+    export = forge_stub(tmp_path, "kohya", "env\n")
+    req = RunRequest(export_dir=str(export), trainer="kohya")
+    events = [ev async for ev in astream_run(req, coordinator=NullCoordinator())]
+    lines = [e.message or "" for e in events if e.type == "log"]
+    assert any(line.startswith("PATH=") for line in lines)  # `env` ran, with a usable environment
+    assert not [line for line in lines if "s3cret" in line or line.split("=")[0] in unlisted]
+
+
+def test_pass_env_adds_named_variables_but_never_a_suite_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MY_TRAINER_FLAG", "on")
+    monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "s3cret")
+    req = RunRequest(export_dir="/x", trainer="kohya")
+    assert "MY_TRAINER_FLAG" not in child_env(req)
+    env = child_env(req, pass_env=("MY_TRAINER_FLAG", "ARGUS_ADMIN_TOKEN"))
+    assert env["MY_TRAINER_FLAG"] == "on"
+    assert "ARGUS_ADMIN_TOKEN" not in env
+
+
+def test_every_declared_secret_is_kept_from_the_trainer(monkeypatch: pytest.MonkeyPatch) -> None:
+    declared = {s.name for s in SETTINGS if s.secret}
+    assert declared
+    for name in declared:
+        monkeypatch.setenv(name, "s3cret")
+    assert declared & child_env(RunRequest(export_dir="/x", trainer="kohya")).keys() == set()
 
 
 def test_runnable_trainers_from_entrypoint() -> None:
@@ -239,6 +302,50 @@ async def test_a_finished_leader_does_not_leave_its_group_running(
     events = await asyncio.wait_for(_collect(RunRequest(export_dir=str(export), trainer="kohya")), timeout=20)
     assert events[-1].type == "exit" and events[-1].returncode == 0
     assert await _gone(mark), "the worker was orphaned because the leader had already exited"
+
+
+async def test_cancel_during_connect_read_pipe_does_not_close_the_transport_fd(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancellation while the read pipe is connecting must leave the fd to the transport."""
+    opened: list[object] = []
+    real_fdopen = os.fdopen
+
+    def spy_fdopen(fd: int, *args: object, **kwargs: object) -> object:
+        handle = real_fdopen(fd, *args, **kwargs)
+        opened.append(handle)
+        return handle
+
+    monkeypatch.setattr(os, "fdopen", spy_fdopen)
+    loop = asyncio.get_running_loop()
+    real_connect = loop.connect_read_pipe
+
+    async def hang_after_transport(factory: object, pipe: object) -> object:
+        protocol = factory()  # type: ignore[operator]
+        waiter = loop.create_future()
+        transport = loop._make_read_pipe_transport(pipe, protocol, waiter)  # type: ignore[attr-defined]
+        try:
+            await asyncio.Future()
+        except BaseException:
+            # Leave the transport open: the assertion is about _open_output_pipe,
+            # not about the transport's own deferred close.
+            hang_after_transport.transport = transport  # type: ignore[attr-defined]
+            raise
+        return await real_connect(factory, pipe)
+
+    monkeypatch.setattr(loop, "connect_read_pipe", hang_after_transport)
+    task = asyncio.create_task(_open_output_pipe())
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert opened, "the read end should have been opened"
+    read_end = opened[0]
+    # Closing here races the transport's deferred close and can drop a reused fd.
+    assert not read_end.closed  # type: ignore[attr-defined]
+    hang_after_transport.transport.close()  # type: ignore[attr-defined]
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
 
 
 async def test_a_second_cancellation_during_the_grace_still_sigkills() -> None:
@@ -319,6 +426,68 @@ async def test_the_drain_stops_at_its_byte_cap_however_slow_the_consumer(monkeyp
     assert [c async for c in runner._iter_chunks(stream, lambda: True)] == [b"xxxx", b"xxxx"]
 
 
+async def test_running_out_of_descriptors_for_the_output_pipe_is_a_terminal_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from argus_forge import runner
+
+    def no_descriptors() -> tuple[int, int]:
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(runner.os, "pipe", no_descriptors)
+    export = forge_stub(tmp_path, "kohya", "echo hi\n")
+    events = await _collect(RunRequest(export_dir=str(export), trainer="kohya"))
+    assert [e.type for e in events] == ["start", "error"]
+    assert "Too many open files" in (events[-1].message or "")
+
+
+needs_proc = pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="needs /proc")
+
+
+def _open_pipes() -> set[str]:
+    """The pipes this process holds an end of."""
+    held = set()
+    for fd in Path("/proc/self/fd").iterdir():
+        with contextlib.suppress(OSError):
+            held.add(os.readlink(fd))
+    return {target for target in held if target.startswith("pipe:")}
+
+
+@needs_proc
+@pytest.mark.skipif(shutil.which("setsid") is None, reason="needs setsid")
+async def test_our_end_of_the_pipe_is_closed_through_public_asyncio_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A setsid process keeps the pipe open past the run; dropping our end must not need Process internals."""
+    from argus_forge import runner
+
+    procs: list[asyncio.subprocess.Process] = []
+    spawn = asyncio.create_subprocess_exec
+
+    class PublicProcess:
+        """asyncio's Process, without its private attributes."""
+
+        def __init__(self, proc: asyncio.subprocess.Process) -> None:
+            procs.append(proc)  # kept alive, so nothing is closed by garbage collection
+
+        def __getattr__(self, name: str) -> object:
+            if name.startswith("_"):
+                raise AttributeError(name)
+            return getattr(procs[-1], name)
+
+    async def public_only(*args: str, **kwargs: object) -> PublicProcess:
+        return PublicProcess(await spawn(*args, **kwargs))
+
+    monkeypatch.setattr(runner.asyncio, "create_subprocess_exec", public_only)
+    before = _open_pipes()
+    command = ["bash", "-c", "setsid sleep 5 & echo done"]
+    events = [e async for e in runner._run_process(command, str(tmp_path), {"PATH": os.environ["PATH"]}, "r1")]
+    assert [e.message for e in events if e.type == "log"] == ["done"] and events[-1].returncode == 0
+    await asyncio.sleep(0)  # a transport closes its file on the next loop turn
+    assert _open_pipes() == before
+
+
+@needs_proc
 async def test_a_second_cancel_still_closes_our_end_of_the_pipe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -333,6 +502,7 @@ async def test_a_second_cancel_still_closes_our_end_of_the_pipe(
 
     monkeypatch.setattr(runner.asyncio, "create_subprocess_exec", recording)
     ready = asyncio.Event()
+    before = _open_pipes()
 
     async def consume() -> None:
         command = ["bash", "-c", "trap '' TERM; echo ready; sleep 30"]
@@ -346,6 +516,27 @@ async def test_a_second_cancel_still_closes_our_end_of_the_pipe(
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, timeout=10)
-    transport = procs[0]._transport  # type: ignore[attr-defined]
-    assert transport.is_closing()
     await asyncio.wait_for(procs[0].wait(), timeout=10)
+    assert _open_pipes() == before
+
+
+@pytest.mark.parametrize("link", ["forge", "forge/diffusers", "forge/diffusers/train.sh"])
+def test_a_launcher_linked_from_outside_the_export_is_refused(tmp_path: Path, link: str) -> None:
+    """The export's contents are untrusted: a link in it must not choose the script /run executes."""
+    export = forge_stub(tmp_path / "root", "diffusers", "true\n")
+    ran = tmp_path / "ran"
+    planted = export / link
+    outside = tmp_path / "outside"
+    shutil.move(planted, outside)
+    script = outside if outside.is_file() else next(outside.rglob("train.sh"))
+    script.write_text(f"touch {ran}\n", encoding="utf-8")
+    planted.symlink_to(outside)
+    req = RunRequest(export_dir=str(export), trainer="diffusers")
+    with pytest.raises(ForgeError, match="is not under"):
+        prepare_run(req)
+    app = create_app(host="127.0.0.1", export_root=str(tmp_path / "root"))
+    with TestClient(app, raise_server_exceptions=False) as client:
+        resp = client.post("/run", json={"export_dir": str(export), "trainer": "diffusers"})
+        assert resp.status_code == 400, resp.text
+        assert client.get("/runs").json() == []
+    assert not ran.exists()

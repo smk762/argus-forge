@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import subprocess
 import time
 from pathlib import Path
 
@@ -13,8 +14,8 @@ from fastapi.testclient import TestClient
 
 from argus_forge.core import forge_config
 from argus_forge.manifest import FORGE_DIR_NAME
-from argus_forge.models import ForgeRequest, RunRequest
-from argus_forge.runner import snapshot_run_config
+from argus_forge.models import ForgeError, ForgeRequest, RunRequest
+from argus_forge.runner import _replace_in_shell, snapshot_run_config
 from argus_forge.server import create_app, jobs
 
 
@@ -61,25 +62,51 @@ def test_snapshot_hashes_the_copied_bytes_when_the_export_changes_during_copy(
     tmp_path: Path, export_factory: ExportFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Hashes are of the snapshot the trainer reads, even if /config rewrites the export mid-copy."""
-    import shutil
-
     from argus_forge import runner
 
     export = export_factory(n=5)
     forge_config(ForgeRequest(export_dir=str(export), trainer="kohya"))
     original = (export / "forge/kohya/config.toml").read_bytes()
-    real_copy = shutil.copyfile
+    hijacked = b'output_dir = "hijacked"\noutput_name = "other"\n'
+    hashed: list[Path] = []
+    real_sha256 = runner.sha256_file
 
-    def copy_then_rewrite(src: object, dst: object) -> object:
-        result = real_copy(src, dst)
-        Path(src).write_text('output_dir = "hijacked"\noutput_name = "other"\n', encoding="utf-8")
-        return result
+    def copy_while_rewriting(src: object, dst: object) -> object:
+        data = Path(src).read_bytes()
+        if Path(src).name == "config.toml":
+            Path(src).write_bytes(hijacked)
+        Path(dst).write_bytes(data)
+        return dst
 
-    monkeypatch.setattr(runner.shutil, "copyfile", copy_then_rewrite)
+    def spy_sha256(path: Path) -> str:
+        hashed.append(Path(path))
+        return real_sha256(path)
+
+    monkeypatch.setattr(runner.shutil, "copyfile", copy_while_rewriting)
+    monkeypatch.setattr(runner, "sha256_file", spy_sha256)
     dest = tmp_path / "snap"
     launch = snapshot_run_config(RunRequest(export_dir=str(export), trainer="kohya"), dest)
+    assert (export / "forge/kohya/config.toml").read_bytes() == hijacked
     assert (dest / "config.toml").read_bytes() == original
     assert launch.config_sha256["forge/kohya/config.toml"] == hashlib.sha256(original).hexdigest()
+    assert dest / "config.toml" in hashed
+    assert export / "forge/kohya/config.toml" not in hashed
+
+
+def test_replace_in_shell_matches_the_longest_overlapping_ref(tmp_path: Path) -> None:
+    """A shorter placeholder must not consume a longer name that starts with it.
+
+    First-match scanning, and a refs tuple that lists the short name first,
+    turned ``$DATA_DIR`` into the quoted path plus a literal ``_DIR``.
+    """
+    path = str(tmp_path / "data dir")
+    text = "echo $DATA_DIR $DATA"
+    quoted = f"'{path}'"
+    want = f"echo {quoted} {quoted}"
+    # Shorter name first — the order that used to win and leave a literal suffix.
+    assert _replace_in_shell(text, ("$DATA", "$DATA_DIR"), path) == want
+    # The same text with the longer name first must not depend on tuple order.
+    assert _replace_in_shell(text, ("$DATA_DIR", "$DATA"), path) == want
 
 
 def test_retarget_quotes_a_snapshot_path_with_spaces(tmp_path: Path, export_factory: ExportFactory) -> None:
@@ -90,6 +117,72 @@ def test_retarget_quotes_a_snapshot_path_with_spaces(tmp_path: Path, export_fact
     text = (dest / "train.sh").read_text(encoding="utf-8")
     assert f"'{dest / 'config.toml'}'" in text
     assert f"\"'{dest / 'config.toml'}'\"" not in text
+
+
+@pytest.mark.parametrize("snap", ["snap", "snap dir", "it's $HOME `x`"])
+@pytest.mark.parametrize(
+    "arg",
+    [
+        '"$HERE/config.toml"',
+        "$HERE/config.toml",
+        '"--config_file=$HERE/config.toml"',
+        '"--config_file=${HERE}/config.toml"',
+        "--config_file=$HERE/config.toml",
+        "{src}/config.toml",
+        '"{src}/config.toml"',
+        "'{src}/config.toml'",
+        '"--config_file={src}/config.toml"',
+    ],
+)
+def test_an_edited_launcher_hands_the_trainer_the_snapshot_path(tmp_path: Path, snap: str, arg: str) -> None:
+    """Whatever quoting the script uses, bash must pass the copy's path as one intact argument."""
+    export = forge_stub(tmp_path, "kohya", "")
+    out = export / FORGE_DIR_NAME / "kohya"
+    (out / "train.sh").write_text(
+        "#!/usr/bin/env bash\n# don't trip on this apostrophe\n"
+        'HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\n'
+        f"printf '%s\\n' {arg.replace('{src}', str(out))} end\n",
+        encoding="utf-8",
+    )
+    dest = tmp_path / snap
+    launch = snapshot_run_config(RunRequest(export_dir=str(export), trainer="kohya"), dest)
+    seen = subprocess.run(launch.command, capture_output=True, text=True, check=True, timeout=10).stdout.splitlines()
+    prefix = "--config_file=" if "--config_file=" in arg else ""
+    assert seen == [f"{prefix}{dest / 'config.toml'}", "end"]
+
+
+def test_ansi_c_quoting_keeps_an_escaped_quote_inside_the_string() -> None:
+    """bash's $'\\'' is a closed ANSI-C string; a later ref is unquoted."""
+    text = r"echo $'\'' $HERE/config.toml"
+    got = _replace_in_shell(text, ("$HERE/config.toml",), "/snap dir/config.toml")
+    assert got == r"echo $'\'' '/snap dir/config.toml'"
+
+
+def test_retarget_refuses_a_launcher_form_it_cannot_rewrite(tmp_path: Path) -> None:
+    export = forge_stub(tmp_path, "kohya", "")
+    out = export / FORGE_DIR_NAME / "kohya"
+    (out / "train.sh").write_text(
+        '#!/usr/bin/env bash\nDIR="$HERE"\naccelerate launch sdxl_train_network.py --config_file "$DIR/config.toml"\n',
+        encoding="utf-8",
+    )
+    dest = tmp_path / "snap"
+    with pytest.raises(ForgeError, match="could not retarget config.toml"):
+        snapshot_run_config(RunRequest(export_dir=str(export), trainer="kohya"), dest)
+
+
+def test_retarget_refuses_a_later_unmatched_variable_ref(tmp_path: Path) -> None:
+    export = forge_stub(tmp_path, "kohya", "")
+    out = export / FORGE_DIR_NAME / "kohya"
+    (out / "train.sh").write_text(
+        "#!/usr/bin/env bash\n"
+        'HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\n'
+        'accelerate launch sdxl_train_network.py --config_file "$HERE/config.toml" '
+        '--dataset_config "$DATA/config.toml"\n',
+        encoding="utf-8",
+    )
+    dest = tmp_path / "snap"
+    with pytest.raises(ForgeError, match="could not retarget config.toml"):
+        snapshot_run_config(RunRequest(export_dir=str(export), trainer="kohya"), dest)
 
 
 def test_run_reports_config_sha256_on_start_and_poll(tmp_path: Path) -> None:
@@ -195,3 +288,22 @@ def test_config_sha256_survives_a_restart(tmp_path: Path) -> None:
     with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path), state_dir=str(state_dir))) as client:
         restored = client.get(f"/run/{started['run_id']}").json()
         assert restored["config_sha256"] == started["config_sha256"]
+
+
+@pytest.mark.parametrize("persisted", [True, False])
+def test_a_run_that_fails_to_start_leaves_no_config_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, persisted: bool
+) -> None:
+    """The config is copied before the launch, so a launch that fails (here: no running loop) must remove it."""
+    export = forge_stub(tmp_path, "diffusers", "true\n")
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(temp))
+    state = tmp_path / "state"
+    registry = jobs.JobRegistry(state if persisted else None)
+    with pytest.raises(RuntimeError, match="no running event loop") as failed:
+        registry.start(RunRequest(export_dir=str(export), trainer="diffusers"), [], "")
+    # `failed` still holds the traceback, so the garbage collector cannot have done the cleanup.
+    assert failed.value.__traceback__ is not None
+    assert registry.list() == []
+    assert [p for d in (state, temp) for p in d.rglob("*") if p.is_file()] == []

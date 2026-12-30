@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import contextlib
 import json
 from pathlib import Path
 
 import pytest
+from argus_cortex.taxonomy import SPEECH_CATEGORIES, TARGET_CATEGORIES, TargetProfile
 from conftest import ExportFactory, forge_stub
+from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from argus_forge.cli import _run_exit_status, app
@@ -119,6 +122,40 @@ def test_run_json_streams_ndjson_events(tmp_path: Path) -> None:
     assert types[0] == "start" and types[-1] == "exit"
 
 
+@pytest.mark.parametrize("key", ["SD_SCRIPTS_DIR", "DIFFUSERS_SCRIPT", "HF_HOME"])
+def test_run_env_flag_still_points_at_a_trainer_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    """POST /run refuses these keys, but the CLI is the user's own shell: --env sets them for the run."""
+    monkeypatch.setenv(key, "/from/the/shell")  # also restores the variable after the CLI sets it
+    export = forge_stub(tmp_path, "kohya", f'echo "at=${key} gpu=$CUDA_VISIBLE_DEVICES"\n')
+    args = ["run", str(export), "--trainer", "kohya", "--env", f"{key}=/my/checkout", "--env", "CUDA_VISIBLE_DEVICES=7"]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert "at=/my/checkout gpu=7" in result.output
+
+
+def test_run_pass_env_hands_the_trainer_a_named_shell_variable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MY_TRAINER_FLAG", "on")
+    export = forge_stub(tmp_path, "kohya", 'echo "flag=${MY_TRAINER_FLAG:-unset}"\n')
+    args = ["run", str(export), "--trainer", "kohya"]
+    assert "flag=unset" in runner.invoke(app, args).output
+    result = runner.invoke(app, [*args, "--pass-env", "MY_TRAINER_FLAG"])
+    assert result.exit_code == 0, result.output
+    assert "flag=on" in result.output
+
+
+@pytest.mark.parametrize("name", ["ARGUS_ADMIN_TOKEN", "FORGE_TEST_NOT_SET"])
+def test_run_pass_env_refuses_a_suite_secret_or_an_unset_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "s3cret")
+    export = forge_stub(tmp_path, "kohya", "echo ran\n")
+    result = runner.invoke(app, ["run", str(export), "--trainer", "kohya", "--pass-env", name])
+    assert result.exit_code == 1
+    assert name in result.output and "ran\n" not in result.output
+
+
 def test_run_exit_status_mapping() -> None:
     assert _run_exit_status(0, False) == 0
     assert _run_exit_status(3, False) == 3
@@ -145,13 +182,32 @@ def test_schema_write_and_check(tmp_path: Path) -> None:
     env = schema["$defs"]["RunRequest"]["properties"]["env"]
     assert set(env["propertyNames"]["enum"]) == {
         "CUDA_VISIBLE_DEVICES",
-        "DIFFUSERS_SCRIPT",
-        "HF_HOME",
         "HF_HUB_OFFLINE",
-        "SD_SCRIPTS_DIR",
     }
     profile = schema["$defs"]["TargetProfile"]
+    # Property-level default "sdxl" would fill a speech profile that omitted the key.
+    assert "default" not in profile["properties"]["target_backend"]
     assert profile["then"]["properties"]["target_backend"]["default"] is None
+    assert profile["else"]["properties"]["target_backend"]["default"] == "sdxl"
+    # Each branch's defaults are what the server fills in for that modality.
+    assert "default" not in profile["properties"]["target_category"]
+    for branch, modality in (("then", "speech"), ("else", "image")):
+        filled = TargetProfile(modality=modality)
+        assert profile[branch]["properties"]["target_category"]["default"] == filled.target_category
+    # The then-branch now enforces target_backend to be null or a known TTS family
+    then_props = profile["then"]["properties"]["target_backend"]["anyOf"]
+    then_types = [b.get("type") for b in then_props]
+    assert "null" in then_types
+    then_enum = [b.get("enum") for b in then_props if "enum" in b]
+    assert ["qwen3-tts", "xtts-v2"] in then_enum
+    # Each branch allows exactly the categories TargetProfile's validator accepts for that modality.
+    for branch, modality in (("then", "speech"), ("else", "image")):
+        accepted = []
+        for category in (*TARGET_CATEGORIES, *SPEECH_CATEGORIES):
+            with contextlib.suppress(ValidationError):
+                TargetProfile(modality=modality, target_category=category)
+                accepted.append(category)
+        assert sorted(profile[branch]["properties"]["target_category"]["enum"]) == sorted(accepted)
     assert runner.invoke(app, ["schema", "--output", str(out), "--check"]).exit_code == 0
     out.write_text("{}")
     assert runner.invoke(app, ["schema", "--output", str(out), "--check"]).exit_code == 1
@@ -202,6 +258,17 @@ def test_serve_binds_loopback_unless_told_otherwise(
     result = runner.invoke(app, ["serve", *argv])
     assert result.exit_code == 0, result.output
     assert bound["host"] == host
+
+
+def test_serve_token_warning_names_what_is_refused_and_what_stays_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The POST routes get the 503; the warning used to list them as the reads that don't."""
+    warning = next(
+        line for line in _serve_kwargs(monkeypatch, ["--host", "0.0.0.0"])["_stderr"].splitlines() if "503" in line
+    )
+    refused, open_ = warning.split("503")
+    assert all(route in refused for route in ("/inspect", "/config", "/run")) and "read" not in refused.lower()
+    assert "Reads" in open_ and not any(route in open_ for route in ("/inspect", "/config"))
+    assert "503" not in _serve_kwargs(monkeypatch, [])["_stderr"]  # loopback is open without a token
 
 
 def test_serve_export_root_env_silences_the_warning(monkeypatch: pytest.MonkeyPatch) -> None:

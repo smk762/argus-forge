@@ -174,12 +174,18 @@ def run(
         "--env",
         help="Extra env for the trainer as KEY=VALUE (e.g. SD_SCRIPTS_DIR=~/kohya-ss/sd-scripts); one per flag",
     ),
+    pass_env: list[str] = Option(
+        [],
+        "--pass-env",
+        help="Name of a variable in your shell to pass on to the trainer, which inherits only those it is known to use "
+        "(PATH, CUDA_*, HF_*, ...); one per flag",
+    ),
     dry_run: bool = Option(False, "--dry-run", help="Print the command that would run, without executing it"),
     as_json: bool = Option(False, "--json", help="Stream raw NDJSON RunEvents instead of human-readable output"),
 ) -> None:
     """Run a forged training config: shell out to the trainer, streaming progress."""
     from argus_forge.models import TRAINER_SCRIPT_ENV_KEYS, ForgeError, RunRequest
-    from argus_forge.runner import astream_run
+    from argus_forge.runner import astream_run, is_suite_secret
 
     env_map: dict[str, str] = {}
     for item in env:
@@ -188,6 +194,13 @@ def run(
             typer.echo(f"Error: --env expects KEY=VALUE, got {item!r}", err=True)
             raise typer.Exit(1)
         env_map[key] = val
+    for name in pass_env:
+        if is_suite_secret(name):
+            typer.echo(f"Error: --pass-env {name}: the trainer never gets the suite's own credentials", err=True)
+            raise typer.Exit(1)
+        if name not in os.environ:
+            typer.echo(f"Error: --pass-env {name}: not set in this shell", err=True)
+            raise typer.Exit(1)
     # A request may not say which trainer code runs, but this is the user's own
     # shell: --env sets these as `KEY=VALUE argus-forge run` would.
     own_env = {k: env_map.pop(k) for k in TRAINER_SCRIPT_ENV_KEYS if k in env_map}
@@ -207,7 +220,7 @@ def run(
     async def drive() -> int:
         returncode: int | None = None
         error_seen = False
-        async for ev in astream_run(req):
+        async for ev in astream_run(req, pass_env=pass_env):
             # Record the outcome before choosing an output format: --json must exit
             # with the same status as the human-readable run.
             if ev.type == "exit":

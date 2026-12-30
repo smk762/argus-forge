@@ -167,6 +167,27 @@ def test_the_image_listens_on_every_interface_inside_the_container() -> None:
     assert '"--host", "0.0.0.0"' in cmd
 
 
+def test_the_image_starts_an_init_the_trainer_cannot_read() -> None:
+    """PID 1 holds the tokens. Its mode hides it, but only when `env` execs it rather than docker (ADR-0012)."""
+    stages = _stages(_dockerfile())
+    entrypoints = [(s.alias, args) for s in stages for word, args in s.instructions if word == "ENTRYPOINT"]
+    assert entrypoints == [("runtime-base", '["/usr/bin/env", "/usr/bin/tini", "-s", "--"]')]
+    (base,) = [s for s in stages if s.alias == "runtime-base"]
+    assert any(word == "RUN" and "chmod 0711 /usr/bin/tini" in args for word, args in base.instructions)
+    assert ("ENV", "PYTHONNOUSERSITE=1") in base.instructions
+
+
+def test_nothing_adds_dockers_own_init() -> None:
+    """It would be PID 1, with an environment the trainer can read."""
+    import yaml
+
+    services = yaml.safe_load((ROOT / "docker-compose.yaml").read_text(encoding="utf-8"))["services"]
+    assert not [name for name, service in services.items() if service.get("init")]
+    commands = re.findall(r"docker run(?:[^\n]*\\\n)*[^\n]*", (ROOT / "README.md").read_text(encoding="utf-8"))
+    assert commands
+    assert not [c for c in commands if "--init" in c]
+
+
 def test_a_blank_line_or_comment_does_not_end_a_continuation() -> None:
     text = "RUN one \\\n\n    # why\n    && two\nUSER forge\n"
     words = [(word, args.split()) for word, args in _instructions(text)]

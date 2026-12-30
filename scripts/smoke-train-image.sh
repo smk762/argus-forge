@@ -56,6 +56,9 @@ assert health["training"] == "disabled", "train image must default to demo-safe 
 assert health["export_root"] == "/data/out", "baked ARGUS_FORGE_EXPORT_ROOT must be advertised"
 PY
 
+echo "==> another process of the same user cannot read PID 1's environment (ADR-0012)"
+docker exec "$cid" sh -c 'if cat /proc/1/environ >/dev/null 2>&1; then echo "readable" >&2; exit 1; fi'
+
 echo "==> trainer stack imports (CPU-only: no CUDA device expected here)"
 docker exec "$cid" bash -ec '
   test -f "$SD_SCRIPTS_DIR/sdxl_train_network.py"

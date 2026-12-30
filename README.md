@@ -86,7 +86,7 @@ only under the `-train` suffix (`ghcr.io/smk762/argus-forge:<version>-train`, `:
 `latest`/`<version>` stay the ~200 MB config-renderer and nobody pulls a multi-GB image by accident.
 
 ```bash
-docker run --rm --init --gpus all --shm-size=8g \
+docker run --rm --gpus all --shm-size=8g \
   -e ARGUS_FORGE_READONLY=0 -e ARGUS_FORGE_API_TOKEN \
   -p 127.0.0.1:8103:8103 -v /path/to/out:/data/out \
   ghcr.io/smk762/argus-forge:latest-train
@@ -112,6 +112,13 @@ docker run --rm --init --gpus all --shm-size=8g \
   `TORCH_*`, `HF_*`, `ACCELERATE_*`, `WANDB_*` and similar families (`runner.is_trainer_env` is the list). Anything else
   stays with forge. On the CLI, `argus-forge run --pass-env NAME` passes on one more variable from your shell; a
   suite credential is refused there too.
+- **Don't pass `--init` or set `init: true`.** The image has its own init, whose environment the trainer can't read.
+  Docker's would be PID 1 instead, and trainer code could read forge's tokens from `/proc/1/environ`. Forge logs
+  `run_parent_exposes_secrets` when a run starts that way.
+  `docker exec` and an in-container healthcheck expose them too, for as long as they run.
+- **On a bare host the trainer is you.** Forge closes its own process to the trainer, but trainer code can still
+  read your files, the suite settings file among them, and any shell that exported a token. Run it in the container
+  to keep them apart.
 - The base checkpoint downloads from Hugging Face on first run; mount a cache at `.cache/huggingface` in the
   `forge` user's home to keep it across containers (docker-compose.yaml has the `hf-cache` volume with the full
   path, commented out), and `--shm-size` spares the dataloader docker's 64 MB `/dev/shm` default (the compose

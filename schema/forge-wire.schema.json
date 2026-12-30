@@ -810,6 +810,7 @@
             }
           ],
           "default": null,
+          "description": "Per-file SHA-256 hex digest map of the config files the trainer was launched with, keyed by path relative to the export (e.g. {'forge/kohya/config.toml': '<hex>'}). Null on a record saved before this field existed.",
           "title": "Config Sha256"
         },
         "cwd": {

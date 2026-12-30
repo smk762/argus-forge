@@ -7,14 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-30
+
 ### Security
 
-- `POST /run` no longer takes `SD_SCRIPTS_DIR` or `DIFFUSERS_SCRIPT` in `env`: they name the code `train.sh` executes,
-  so a caller could run a script of its choice. Either is a 400 now, and gone from the wire schema; set them in the
-  server's own environment (the train image presets `SD_SCRIPTS_DIR`). `argus-forge run --env` still accepts both.
-- `POST /run` no longer takes `HF_HOME` in `env` either (a 400, and gone from the wire schema). `accelerate launch`
-  reads a config file under it that can replace the training script. Set it in the server's own environment;
-  `argus-forge run --env` still accepts it.
+- **Breaking:** `POST /run` no longer takes `SD_SCRIPTS_DIR` or `DIFFUSERS_SCRIPT` in `env`: they name the code
+  `train.sh` executes, so a caller could run a script of its choice. Either is a 400 now, and gone from the wire
+  schema; set them in the server's own environment (the train image presets `SD_SCRIPTS_DIR`). `argus-forge run --env`
+  still accepts both.
+- **Breaking:** `POST /run` no longer takes `HF_HOME` in `env` either (a 400, and gone from the wire schema).
+  `accelerate launch` reads a config file under it that can replace the training script. Set it in the server's own
+  environment; `argus-forge run --env` still accepts it.
 - **Breaking:** the trainer inherits only the variables a trainer uses (`PATH`, `HOME`, proxies, `CUDA_*`, `TORCH_*`,
   `HF_*` with `HF_TOKEN`, `WANDB_*` and the like; `runner.is_trainer_env` is the list), not the whole environment less
   four names. A credential under any other name no longer reaches trainer code. On the CLI, `argus-forge run
@@ -23,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `metadata.jsonl` is a 400 (it could overwrite any file forge can write), and the diffusers trainer ignores a linked
   `.txt` with a warning (it returned the file's contents, in a dry run too). A linked `manifest.jsonl` is a 400 there and on `POST /inspect`:
   values from it came back in the answer. Links inside the root, and the CLI, work as before.
-  `forge_config`'s `caption_source_root` argument is now `export_root`.
+- **Breaking:** `core.forge_config`'s `caption_source_root` argument is now `export_root`.
 - `POST /run` answers 400 when `forge/` or `forge/<trainer>` is a symlink out of the export. It was a 500. The linked
   script was never run.
 - Trainer code can no longer read forge's own environment, tokens included, from `/proc` in the container (#168).
@@ -58,7 +61,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The hash finishes and the run stays `succeeded` with its artifact.
 - Caption collection no longer writes through a dangling `.txt` symlink in the export, which created the link's target
   outside it. The link is left alone and the image stays uncaptioned.
-
 - A run's copied kohya `train.sh` quotes the snapshot path for where it stands, so an edited launcher that writes
   `"--config_file=$HERE/config.toml"`, or the export's absolute path, still works when the state or temp directory has a
   space or `$` in its name.
@@ -686,7 +688,8 @@ First tagged release — the version that publishes `ghcr.io/smk762/argus-forge`
   literal string `latest` for a non-semver `v*` tag; and `latest` is no longer
   repointed by a prerelease tag.
 
-[Unreleased]: https://github.com/smk762/argus-forge/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/smk762/argus-forge/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/smk762/argus-forge/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/smk762/argus-forge/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/smk762/argus-forge/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/smk762/argus-forge/compare/v0.3.0...v0.4.0

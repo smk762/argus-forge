@@ -80,6 +80,8 @@ smk762/argus-forge#74, latest comment).
 - Good: a request cannot hook the loader, shell or interpreter, and trainer code cannot read the suite's tokens from
   its environment or from disk. The environment half doesn't depend on what a credential is called, unless it
   is put under a listed name (a password in `HTTPS_PROXY`) or a CLI user passes it with `--pass-env`.
+- What the trainer inherits is only half of it: as forge's user it could also read forge's own environment from
+  `/proc`. [ADR-0012](0012-hide-forges-environment-from-the-trainer-without-a-second-user.md) closes that.
 - Bad: forge's container does not get what the shared file gives other containers, such as a rotated token
   reaching a running container (cortex ADR-0009, "Consequences"); its tokens are set in its own environment
   (smk762/argus-forge#66).

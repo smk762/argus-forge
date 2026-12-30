@@ -15,7 +15,8 @@ refused, and so is anything that chooses the trainer code
 (:data:`~argus_forge.models.TRAINER_SCRIPT_ENV_KEYS`), which only the running
 process's own environment may set. From that environment the child inherits only the
 variables a trainer uses (:func:`is_trainer_env`), plus those a CLI user names with
-``--pass-env``. This is defence-in-depth, not a sandbox.
+``--pass-env``. Forge's own environment is closed to it as well (:mod:`argus_forge.shield`).
+This is defence-in-depth, not a sandbox.
 
 The suite settings file (:mod:`argus_cortex.settings`) is read inside this
 process and never copied into ``os.environ`` (forge does not call
@@ -45,7 +46,7 @@ from argus_cortex.fs import PathRefused, safe_join
 from argus_cortex.gpu import GpuCoordinator
 from argus_cortex.hashing import sha256_file
 
-from argus_forge import gpu
+from argus_forge import gpu, shield
 from argus_forge.emitters import LORA_LOCATORS, TRAINER_INFO
 from argus_forge.manifest import FORGE_DIR_NAME, resolve_export_dir
 from argus_forge.models import (
@@ -641,9 +642,24 @@ async def _open_output_pipe() -> tuple[asyncio.StreamReader, asyncio.ReadTranspo
     return output, pipe, write_fd
 
 
+def _shield_secrets(run_id: str) -> None:
+    """Close this process's environment to the trainer about to start, and warn of what forge can't close."""
+    if not shield.hide_environ():
+        logger.warning("run_environ_not_hidden", run_id=run_id)
+    for pid, names in shield.exposed_ancestors(is_suite_secret).items():
+        logger.warning(
+            "run_parent_exposes_secrets",
+            run_id=run_id,
+            pid=pid,
+            names=names,
+            hint="the trainer can read them from /proc; in a container, drop docker's --init / `init: true`",
+        )
+
+
 async def _run_process(command: list[str], cwd: str, env: dict[str, str], run_id: str) -> AsyncIterator[RunEvent]:
     """Run *command* and yield one ``log`` per output line, then ``exit`` (or ``error`` if it could not launch)."""
     logger.info("run_start", run_id=run_id, command=command, cwd=cwd)
+    _shield_secrets(run_id)
     # Our own pipe rather than stdout=PIPE: a process that left the group (setsid) can hold the write end past the
     # run, and asyncio's Process has no public way to drop the read end.
     try:

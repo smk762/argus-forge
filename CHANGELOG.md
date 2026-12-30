@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `forge_config`'s `caption_source_root` argument is now `export_root`.
 - `POST /run` answers 400 when `forge/` or `forge/<trainer>` is a symlink out of the export. It was a 500. The linked
   script was never run.
+- Trainer code can no longer read forge's own environment, tokens included, from `/proc` in the container (#168).
+  Forge makes its process unreadable to its user before a run starts, and the image starts its own init. **Remove
+  `--init` / `init: true` from your deployment**: docker's init exposes the same variables, and forge logs
+  `run_parent_exposes_secrets` when it finds that. On a bare host, trainer code can still read your files.
 - A `POST /config` dry run now warns when the real write would be refused for such a link.
 
 ### Changed

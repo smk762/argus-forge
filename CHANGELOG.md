@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Breaking:** every request, `GET` and `/health` included, is refused with `403` `untrusted Host` unless its `Host` is
+  an IP address, `localhost`, `forge`, `argus-forge` or a name in `ARGUS_FORGE_TRUSTED_HOSTS`. A web page that pointed its
+  own domain name at forge (DNS rebinding) could read its runs, their logs and paths. **Migration:** if a browser, proxy, probe
+  or another service reaches forge by any other name (a machine name, `host.docker.internal`, a generated container
+  name), add that name to `ARGUS_FORGE_TRUSTED_HOSTS`.
+
 ## [0.6.0] - 2026-12-30
 
 ### Security

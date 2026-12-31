@@ -93,6 +93,7 @@ try:
     from argus_cortex.server import (
         FALSY,
         TRUTHY,
+        HostGuard,
         WriteGuard,
         api_token,
         api_token_required,
@@ -364,6 +365,12 @@ def _refuse_training(scope: Scope, headers: Headers) -> str | None:
     return None
 
 
+# The names the suite's own containers reach forge by: its ``argus.peer`` name and its compose service name. No public
+# DNS record can hold a single-label name, so a rebound page can't carry one. Trusted for the Host check only: a page
+# served from one of them still can't write unless ARGUS_FORGE_TRUSTED_HOSTS lists it.
+OWN_HOSTS = ("forge", "argus-forge")
+
+
 def create_app(
     cors: bool = False,
     cors_origins: list[str] | None = None,
@@ -408,7 +415,9 @@ def create_app(
 
     *trusted_hosts* (default ``FORGE_TRUSTED_HOSTS``) names the hosts this server
     is reached by, so a page it serves itself (``/docs``) can write when it is
-    reached by a DNS name; IP literals and ``localhost`` need no entry.
+    reached by a DNS name; IP literals and ``localhost`` need no entry. Every
+    request, reads included, under a ``Host`` that is none of these, ``forge`` or
+    ``argus-forge`` is a 403 ``untrusted Host`` (ADR 0013).
 
     *host* is the address the server binds (``serve --host``). Every request but
     a read needs ``Authorization: Bearer $ARGUS_FORGE_API_TOKEN``; with the token
@@ -509,7 +518,10 @@ def create_app(
     # inserts at 0) and can still annotate a refused write, so the caller sees a
     # readable 403 rather than an opaque CORS error.
     raw_hosts = trusted_hosts if trusted_hosts is not None else (TRUSTED_HOSTS.get() or "").split(",")
-    app.add_middleware(WriteGuard, refuse=cross_site_refuse(named, trusted_hosts=[h for h in raw_hosts if h.strip()]))
+    hosts = [h for h in raw_hosts if h.strip()]
+    app.add_middleware(WriteGuard, refuse=cross_site_refuse(named, trusted_hosts=hosts))
+    # Reads too: a page on a DNS name rebound to this machine could otherwise read every run and its log.
+    app.add_middleware(HostGuard, trusted_hosts=(*hosts, *OWN_HOSTS))
 
     if cors_enabled:
         from fastapi.middleware.cors import CORSMiddleware

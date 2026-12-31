@@ -267,6 +267,11 @@ argus-forge serve --cors-any --cors-origin https://demo.example --no-run --expor
 > A same host:port `Origin` passes only when the host is an IP literal or `localhost`, or is listed in
 > `ARGUS_FORGE_TRUSTED_HOSTS` (comma-separated names, no port). That guards against DNS rebinding, so when you
 > use `/docs` through a name like `http://<GPU_HOST>:8103`, list that host name there.
+>
+> The same list decides who gets an answer at all: every request, reads and `/health` included, is a `403`
+> `untrusted Host` unless its `Host` is an IP address, `localhost`, `forge`, `argus-forge` or listed there
+> ([ADR 0013](docs/adr/0013-refuse-an-unlisted-host-on-every-request.md)). List every other name callers use: a machine
+> name, a reverse proxy's public name, `host.docker.internal`, a generated container name.
 
 | Route | Purpose |
 | ----- | ------- |

@@ -189,8 +189,9 @@ CORS_ORIGINS = _forge(
 )
 TRUSTED_HOSTS = _forge(
     "TRUSTED_HOSTS",
-    "Host names (no port) this server is reached by, e.g. morpheus. A browser page served from forge's own\n"
-    "host:port (/docs) may write only when that host is an IP, localhost, or listed here (DNS-rebinding guard).",
+    "Host names (no port) this server is reached by, comma-separated, e.g. morpheus. A request under any other name\n"
+    "is a 403, reads included (DNS-rebinding guard). An IP, localhost, forge and argus-forge need no entry; a page\n"
+    "served from forge itself (/docs) under forge or argus-forge needs one to write.",
     "FORGE_TRUSTED_HOSTS",
     section=_BROWSER,
 )

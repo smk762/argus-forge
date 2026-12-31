@@ -23,5 +23,6 @@ accepted ADR is never edited: a change of mind is a new ADR that supersedes it, 
 | [0010](0010-bind-loopback-by-default-and-make-every-interface-an-opt-in.md) | Bind forge to loopback by default; every interface is an explicit opt-in | proposed | 2026-12-06 |
 | [0011](0011-require-a-service-token-for-every-write-route-off-loopback.md) | Require a service token for every write route, and on loopback once it is set | proposed | 2026-12-09 |
 | [0012](0012-hide-forges-environment-from-the-trainer-without-a-second-user.md) | Hide forge's environment from the trainer without a second user | proposed | 2026-12-30 |
+| [0013](0013-refuse-an-unlisted-host-on-every-request.md) | Refuse an unlisted Host on every request, and trust forge's own service names | proposed | 2026-12-31 |
 
 `0000-template.md` is the template, not a decision.

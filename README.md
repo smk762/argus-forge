@@ -275,7 +275,7 @@ argus-forge serve --cors-any --cors-origin https://demo.example --no-run --expor
 
 | Route | Purpose |
 | ----- | ------- |
-| `GET /health` | argus-cortex's `ServiceHealth` (`service`, `version`, `status`, `started_at`, `read_only`, `capabilities`, `peer`) plus forge's `export_root`, `training` and `api_token_required`; always 200, and not in the OpenAPI document |
+| `GET /health` | argus-cortex's `ServiceHealth` (`service`, `version`, `status`, `started_at`, `read_only`, `capabilities`, `peer`) plus forge's `export_root`, `training` and `api_token_required`; 200 whenever the server is up, except the `403` an unlisted `Host` gets on every route (above), and not in the OpenAPI document |
 | `GET /trainers` | supported trainers + emitted files |
 | `POST /inspect` | look at an export dir (counts, manifest, suggested params) |
 | `POST /config` | render configs; `dry_run: true` returns contents without writing; 409 while that export has a run in progress |

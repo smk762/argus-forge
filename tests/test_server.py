@@ -1077,3 +1077,23 @@ def test_the_cli_follows_links_out_of_the_export(tmp_path: Path, export_factory:
     (export / "forge").symlink_to(elsewhere)
     forge_config(ForgeRequest(export_dir=str(export), trainer="diffusers"))
     assert (elsewhere / "diffusers" / "train.sh").is_file()
+
+
+_READS = ("/health", "/trainers", "/runs", "/run/x", "/run/x/lora", "/run/x/stream", "/openapi.json")
+
+
+def test_a_rebound_host_reads_nothing(tmp_path: Path) -> None:
+    """A page on a DNS name rebound to forge carries that name as Host: every read is refused, not only writes."""
+    app = create_app(host="127.0.0.1", export_root=str(tmp_path), cors=True, trusted_hosts=["listed.example"])
+    with TestClient(app) as client:
+        for host in ("evil.example:8103", "forge.evil.example", ""):
+            for path in _READS:
+                resp = client.get(path, headers={"Host": host, "Origin": "http://localhost:3000"})
+                assert (resp.status_code, resp.json()) == (403, {"detail": "untrusted Host"}), (host, path)
+                # CORS stays outermost, so the studio can read why it was refused.
+                assert resp.headers["access-control-allow-origin"] == "http://localhost:3000"
+        for host in ("127.0.0.1:1", "[::1]:1", "localhost", "forge", "argus-forge:1", "listed.example"):
+            assert client.get("/health", headers={"Host": host}).status_code == 200, host
+        # Reached by its own name, but a page served from it is not trusted to write.
+        same = {"Host": "forge:8103", "Origin": "http://forge:8103"}
+        assert "cross-site" in client.post("/config", json={}, headers=same).json()["detail"]

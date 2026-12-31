@@ -5,7 +5,9 @@ import json
 import os
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
+import fastapi.testclient as _fastapi_testclient
 import pytest
 from hypothesis import settings as _hyp
 
@@ -18,6 +20,19 @@ PNG_1PX = base64.b64decode(
 )
 
 ExportFactory = Callable[..., Path]
+
+# The server refuses a DNS Host (ADR 0013). Starlette's default Host, "testserver", is one; a test that needs a name
+# passes base_url or a Host header itself.
+_TestClient = _fastapi_testclient.TestClient
+
+
+class _LoopbackTestClient(_TestClient):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("base_url", "http://127.0.0.1")
+        super().__init__(*args, **kwargs)
+
+
+_fastapi_testclient.TestClient = _LoopbackTestClient  # type: ignore[misc]
 
 # Property tests (hypothesis): CI runs a fixed set of examples, so a red run is the same run on a re-try and a
 # green one doesn't hide a flake behind luck; a local run explores new ones. HYPOTHESIS_PROFILE=deep hunts

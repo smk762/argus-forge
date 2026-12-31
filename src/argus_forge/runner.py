@@ -225,6 +225,9 @@ def _require_config_file(path: Path, export_dir: Path) -> None:
         raise ForgeError(f"no forged config to run at {path} — run `argus-forge config {export_dir}` first")
 
 
+_SHELL_IDENT_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")
+
+
 def _replace_in_shell(text: str, refs: tuple[str, ...], path: str) -> str:
     """Bash source *text* with each of *refs* replaced by *path*, quoted for where it stands.
 
@@ -245,7 +248,20 @@ def _replace_in_shell(text: str, refs: tuple[str, ...], path: str) -> str:
     refs = tuple(sorted(refs, key=len, reverse=True))
     i = 0
     while i < len(text):
-        ref = next((r for r in refs if text.startswith(r, i)), None)
+        ref = next(
+            (
+                r
+                for r in refs
+                if text.startswith(r, i)
+                and not (
+                    r
+                    and r[-1] in _SHELL_IDENT_CHARS
+                    and i + len(r) < len(text)
+                    and text[i + len(r)] in _SHELL_IDENT_CHARS
+                )
+            ),
+            None,
+        )
         if ref is not None:
             out.append(quoted[quote])
             i += len(ref)

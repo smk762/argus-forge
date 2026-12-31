@@ -103,15 +103,19 @@ docker run --rm --gpus all --shm-size=8g \
   ufw-style host firewalls, so "the firewall will catch it" is not a safety net.
 - **kohya only.** OneTrainer is driven from its own UI, and the diffusers `train.sh` expects a diffusers
   examples checkout (`DIFFUSERS_SCRIPT`) this image doesn't carry.
-- **The trainer's location is the server's setting.** Set `SD_SCRIPTS_DIR` / `DIFFUSERS_SCRIPT` in forge's own
-  environment: a `POST /run` whose `env` names either is a 400, since they choose the code that runs. `HF_HOME` is refused
-  too: `accelerate launch` reads a config file under it that can replace the training script. The CLI's `run --env`
-  still takes all three.
+- **The trainer's location is the server's setting.** Set `SD_SCRIPTS_DIR`, `DIFFUSERS_SCRIPT`, and `HF_HOME` in forge's
+  own environment: the refusal covers only request-supplied `env` on `POST /run`, where naming any of the three is a
+  400 because they choose the code that runs (`accelerate launch` reads `$HF_HOME/accelerate/default_config.yaml`,
+  whose `training_script` can replace the forged script). When set in forge's own environment, `HF_HOME` is passed on
+  to the trainer like the rest of `HF_*`, so the directory it names must be trusted. The CLI's `run --env` still takes
+  all three.
 - **The trainer inherits a listed set of variables, not forge's whole environment**: `PATH`, `HOME`, locale, proxies
-  and CA bundles, the loader and Python set-up, `SD_SCRIPTS_DIR` / `DIFFUSERS_SCRIPT`, and the `CUDA_*`, `NCCL_*`,
-  `TORCH_*`, `HF_*`, `ACCELERATE_*`, `WANDB_*` and similar families (`runner.is_trainer_env` is the list). Anything else
-  stays with forge. On the CLI, `argus-forge run --pass-env NAME` passes on one more variable from your shell; a
-  suite credential is refused there too.
+  and CA bundles, the loader and Python set-up, `SD_SCRIPTS_DIR`, `DIFFUSERS_SCRIPT`, `HF_HOME`, and the `CUDA_*`,
+  `NCCL_*`, `TORCH_*`, `HF_*` (every `HF_*` variable in forge's environment, such as `HF_TOKEN`, `HF_HOME`, and
+  `HF_HUB_OFFLINE`), `ACCELERATE_*`, `WANDB_*` and similar families (`runner.is_trainer_env` is the list). Anything else
+  stays with forge. From a `POST /run` request's `env`, only `CUDA_VISIBLE_DEVICES` and `HF_HUB_OFFLINE` are accepted —
+  `HF_HOME` and every other `HF_*` key are refused with 400. On the CLI, `argus-forge run --pass-env NAME` passes on
+  one more variable from your shell; a suite credential is refused there too.
 - **Don't pass `--init` or set `init: true`.** The image has its own init, whose environment the trainer can't read.
   Docker's would be PID 1 instead, and trainer code could read forge's tokens from `/proc/1/environ`. Forge logs
   `run_parent_exposes_secrets` when a run starts that way.
@@ -122,7 +126,9 @@ docker run --rm --gpus all --shm-size=8g \
 - The base checkpoint downloads from Hugging Face on first run; mount a cache at `.cache/huggingface` in the
   `forge` user's home to keep it across containers (docker-compose.yaml has the `hf-cache` volume with the full
   path, commented out), and `--shm-size` spares the dataloader docker's 64 MB `/dev/shm` default (the compose
-  file sets `shm_size` already).
+  file sets `shm_size` already). Any mounted cache directory (or `HF_HOME` target) must be trusted, because
+  `accelerate launch` reads `accelerate/default_config.yaml` from it and a `training_script` entry there replaces the
+  forged script.
 - The LoRA lands under the export dir (`<export>/forge/kohya/output/`) on the shared volume — point that
   volume (or a `path_map`) at your ComfyUI-layout models tree (`.../loras/`) and the result is immediately
   visible to argus-proof's `GET /models`, no file shuffling.

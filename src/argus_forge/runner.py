@@ -6,7 +6,8 @@ trainer's output as :class:`RunEvent` NDJSON lines. The CLI ``run`` verb and the
 server's ``POST /run`` are thin shells around :func:`astream_run`.
 
 Trust model: ``/run`` executes a script forge generated, on the shared dataset
-volume — the single-user LAN assumption of ``/config``. But note this is *not*
+volume — the single-user LAN assumption of ``/config``. A launcher forge did not
+write, and nobody approved, is refused (:mod:`argus_forge.launchers`). But note this is *not*
 sandboxed: a trainer script runs real code, so treat reaching the port as
 equivalent to shell access on the host.
 A request's env may set only :data:`~argus_forge.models.RUN_ENV_KEYS` (which
@@ -44,9 +45,9 @@ from pathlib import Path
 import structlog
 from argus_cortex.fs import PathRefused, safe_join
 from argus_cortex.gpu import GpuCoordinator
-from argus_cortex.hashing import sha256_file
+from argus_cortex.hashing import sha256_file, sha256_hex
 
-from argus_forge import gpu, shield
+from argus_forge import gpu, launchers, shield
 from argus_forge.emitters import LORA_LOCATORS, TRAINER_INFO
 from argus_forge.manifest import FORGE_DIR_NAME, resolve_export_dir
 from argus_forge.models import (
@@ -56,6 +57,7 @@ from argus_forge.models import (
     RunArtifact,
     RunEvent,
     RunRequest,
+    TrainerId,
 )
 
 logger = structlog.get_logger()
@@ -150,17 +152,54 @@ def new_run_id() -> str:
     return uuid.uuid4().hex
 
 
+def _launcher(export_dir: Path, trainer: TrainerId) -> Path:
+    """The launcher forged for *trainer* in *export_dir*. :class:`ForgeError` if it has none, or it is a link out."""
+    entrypoint = TRAINER_INFO[trainer].entrypoint
+    if not entrypoint:
+        raise ForgeError(f"trainer {trainer!r} has no launcher to run (runnable: {', '.join(RUNNABLE_TRAINERS)})")
+    script = export_dir / FORGE_DIR_NAME / trainer / entrypoint
+    # The export's contents are untrusted: a link in it must not choose a script from elsewhere on the host.
+    _under(export_dir, f"{FORGE_DIR_NAME}/{trainer}/{entrypoint}")
+    if not script.is_file():
+        raise ForgeError(
+            f"no forged config to run at {script} — run `argus-forge config {export_dir} --trainer {trainer}` first"
+        )
+    return script
+
+
+def _require_recorded(export_dir: Path, trainer: TrainerId, launcher: bytes) -> None:
+    """Refuse *launcher* unless forge wrote it for this export, or someone approved it (:mod:`argus_forge.launchers`)."""
+    if not launchers.is_recorded(export_dir, trainer, launcher):
+        raise ForgeError(
+            f"refusing to run the {trainer} launcher in {export_dir}: it is not the one forge wrote (forge has no record "
+            f"of it in {launchers.records_dir()}, or it changed since). Write a new one with `argus-forge config "
+            f"{export_dir} --trainer {trainer}`, or read it and approve it as it is with `argus-forge trust {export_dir} "
+            f"--trainer {trainer}`"
+        )
+
+
+def trust_launcher(export_dir: str, trainer: TrainerId) -> tuple[Path, str]:
+    """Approve the launcher now in *export_dir* as it is, for this and later runs; its path and sha256.
+
+    For the CLI only: an HTTP caller must not be able to approve a script it planted.
+    """
+    root = resolve_export_dir(export_dir)
+    script = _launcher(root, trainer)
+    content = script.read_bytes()
+    launchers.record(root, trainer, content)
+    return script, sha256_hex(content)
+
+
 def prepare_run(req: RunRequest) -> tuple[list[str], str]:
     """Validate *req* and return the ``(command, cwd)`` to launch.
 
     Raises :class:`ForgeError` if the trainer has no launcher, if the caller-
     supplied env contains a blocked key, if the launcher is a link out of the
-    export, or if the config has not been forged yet — call this *before*
+    export or not one forge wrote, or if the config has not been forged yet — call this *before*
     streaming so a caller can surface the failure up front (a 400, a non-zero
     exit) instead of mid-stream.
     """
-    entrypoint = TRAINER_INFO[req.trainer].entrypoint
-    if not entrypoint:
+    if req.trainer not in RUNNABLE_TRAINERS:
         raise ForgeError(f"trainer {req.trainer!r} has no launcher to run (runnable: {', '.join(RUNNABLE_TRAINERS)})")
     refused = sorted(k for k in req.env if k not in RUN_ENV_KEYS)
     if refused:
@@ -169,13 +208,8 @@ def prepare_run(req: RunRequest) -> tuple[list[str], str]:
             message += f"; set {', '.join(own)} in forge's own environment"
         raise ForgeError(message)
     export_dir = resolve_export_dir(req.export_dir)
-    script = export_dir / FORGE_DIR_NAME / req.trainer / entrypoint
-    # The export's contents are untrusted: a link in it must not choose a script from elsewhere on the host.
-    _under(export_dir, f"{FORGE_DIR_NAME}/{req.trainer}/{entrypoint}")
-    if not script.is_file():
-        raise ForgeError(
-            f"no forged config to run at {script} — run `argus-forge config {export_dir} --trainer {req.trainer}` first"
-        )
+    script = _launcher(export_dir, req.trainer)
+    _require_recorded(export_dir, req.trainer, script.read_bytes())
     return ["bash", str(script)], str(script.parent)
 
 
@@ -305,7 +339,8 @@ def snapshot_run_config(req: RunRequest, dest: Path) -> RunLaunch:
     The trainer is pointed at the copies, so a later ``/config`` that rewrites
     the export cannot change a run already started. Hashes are of the bytes the
     trainer will read (the copies; for diffusers, ``metadata.jsonl`` is hashed
-    in place). Raises :class:`ForgeError` when a required file is missing.
+    in place). Raises :class:`ForgeError` when a required file is missing, or the
+    launcher is not one forge wrote.
     """
     files = RUN_CONFIG_FILES.get(req.trainer)
     copies = _SNAPSHOT_COPIES.get(req.trainer)
@@ -324,6 +359,8 @@ def snapshot_run_config(req: RunRequest, dest: Path) -> RunLaunch:
         shutil.copyfile(src, target)
         if name.endswith(".sh"):
             target.chmod(target.stat().st_mode | 0o111)
+    # The copy is what runs, so the copy is what is checked, before forge rewrites it: the export's may change meanwhile.
+    _require_recorded(export_dir, req.trainer, (dest / "train.sh").read_bytes())
     if req.trainer == "kohya":
         _retarget_kohya_launcher(dest / "train.sh", src_out, dest)
     for rel in files:

@@ -40,7 +40,8 @@ across the suite (a banned import or API) belongs in argus-ci's `suite-rules/` c
   with `argus-forge schema`, which writes the file itself; don't redirect stdout into it.
 - Versioning is git-tag-derived (`hatch-vcs`): `src/argus_forge/_version.py` is generated and gitignored. Tag `vX.Y.Z`
   to release.
-- The **CLI is deliberately unconstrained**: no export-root fence, no read-only mode. It is your own shell.
+- The **CLI is deliberately unconstrained**: no export-root fence, no read-only mode. It is your own shell. One check
+  does apply to it: `run` refuses a `train.sh` forge didn't write until you `trust` it (ADR-0014).
 - `POST /run` is real code execution on the host: treat holding `ARGUS_FORGE_API_TOKEN` (or reaching a loopback-bound
   `serve` with none set) as shell access. Every non-read route needs that token, one app-wide argus-cortex
   `api_token` dependency (ADR-0011); demo-safe mode and the cross-site guard are separate layers.

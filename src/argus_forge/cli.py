@@ -251,6 +251,26 @@ def run(
 
 
 @app.command()
+def trust(
+    export_dir: Path = Argument(..., help="Forged export dir whose launcher you edited"),
+    trainer: str = Option("kohya", "--trainer", "-t", help="kohya | diffusers (onetrainer has no train.sh)"),
+) -> None:
+    """Approve an export's train.sh as it is now, so forge runs it. Read it first: a run executes it as you."""
+    from argus_forge.models import ForgeError
+    from argus_forge.runner import RUNNABLE_TRAINERS, trust_launcher
+
+    if trainer not in RUNNABLE_TRAINERS:
+        typer.echo(f"Error: trainer {trainer!r} has no launcher (runnable: {', '.join(RUNNABLE_TRAINERS)})", err=True)
+        raise typer.Exit(1)
+    try:
+        script, digest = trust_launcher(str(export_dir), trainer)  # type: ignore[arg-type]  (checked above)
+    except (ForgeError, OSError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(f"Trusted {script} (sha256 {digest}). Edit it again and forge refuses it until you trust it again.")
+
+
+@app.command()
 def inspect(
     export_dir: Path = Argument(..., help="Curator export dir to inspect"),
     category: str | None = Option(

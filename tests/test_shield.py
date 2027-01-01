@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 import pytest
-from conftest import ExportFactory
+from conftest import ExportFactory, trust_stub
 
 from argus_forge.core import forge_config
 from argus_forge.models import ForgeRequest
@@ -43,6 +43,7 @@ def test_the_trainer_cannot_read_forges_environment(export_factory: ExportFactor
         'if cat "/proc/$PPID/environ" 2>/dev/null; then echo LEAKED; else echo REFUSED; fi\n',
         encoding="utf-8",
     )
+    trust_stub(export, "kohya")
     done = subprocess.run(
         [sys.executable, "-c", _RUN, str(export)],
         env=_env(ARGUS_FORGE_API_TOKEN="s3cret-value"),
@@ -64,6 +65,7 @@ def test_a_parent_holding_a_secret_is_reported_by_name_only(
     export = export_factory(n=2)
     forge_config(ForgeRequest(export_dir=str(export), trainer="kohya"))
     (export / "forge/kohya/train.sh").write_text("true\n", encoding="utf-8")
+    trust_stub(export, "kohya")
     # `; exit` keeps the shell as a parent: with one command it would exec python in its own place.
     done = subprocess.run(
         ["sh", "-c", '"$@"; exit $?', "sh", sys.executable, "-c", _RUN, str(export)],

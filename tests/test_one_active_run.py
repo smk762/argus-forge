@@ -16,7 +16,7 @@ from typing import get_args
 import httpx
 import pytest
 from argus_cortex.gpu import GpuLease
-from conftest import forge_stub
+from conftest import forge_stub, trust_stub
 from fastapi.testclient import TestClient
 
 from argus_forge import gpu
@@ -258,6 +258,7 @@ def test_a_raised_limit_still_refuses_two_runs_that_write_the_same_output(tmp_pa
     other_trainer.mkdir()
     (other_trainer / "train.sh").write_text("#!/usr/bin/env bash\nsleep 30\n", encoding="utf-8")
     (export / "metadata.jsonl").write_text("{}\n", encoding="utf-8")
+    trust_stub(export, "diffusers")
     alias = tmp_path / "alias"
     alias.symlink_to(export)
     with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path), max_active_runs=3)) as client:

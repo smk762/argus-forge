@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Breaking:** `argus-forge run` and `POST /run` (a `400`) refuse a `train.sh` that forge didn't write for that export,
+  or that changed since. An export from someone else could bring its own script, and starting a run executed it.
+  **Migration:** run `argus-forge config` again for an export forged before this version. If you edited its `train.sh`,
+  approve it with the new `argus-forge trust EXPORT --trainer kohya` instead, and again after each edit. Forge keeps the
+  records in `ARGUS_FORGE_STATE_DIR`, or `~/.local/state/argus-forge` when that is unset, so give the CLI and the
+  server the same value.
 - **Breaking:** every request, `GET` and `/health` included, is refused with `403` `untrusted Host` unless its `Host` is
   an IP address, `localhost`, `forge`, `argus-forge` or a name in `ARGUS_FORGE_TRUSTED_HOSTS`. A web page that pointed its
   own domain name at forge (DNS rebinding) could read its runs, their logs and paths. **Migration:** if a browser, proxy, probe

@@ -13,8 +13,9 @@ from pathlib import Path
 import structlog
 from argus_cortex.fs import is_within
 
+from argus_forge import launchers
 from argus_forge.declared import PATH_MAP
-from argus_forge.emitters import EMITTERS, EmitContext
+from argus_forge.emitters import EMITTERS, TRAINER_INFO, EmitContext
 from argus_forge.emitters.base import map_path_matched
 from argus_forge.heuristics import apply_overrides
 from argus_forge.manifest import (
@@ -317,6 +318,14 @@ def forge_config(req: ForgeRequest, *, export_root: str | None = None) -> ForgeR
             if f.name.endswith(".sh"):
                 target.chmod(target.stat().st_mode | 0o111)
             f.path = str(target)
+            if target.name == TRAINER_INFO[req.trainer].entrypoint:
+                try:
+                    launchers.record(export_dir, req.trainer, f.content.encode("utf-8"))
+                except OSError as exc:
+                    warnings.append(
+                        f"could not record {f.name} in {launchers.records_dir()} ({type(exc).__name__}): forge will "
+                        "refuse to run it. Point ARGUS_FORGE_STATE_DIR at a writable directory and forge the config again"
+                    )
 
     logger.info(
         "forge_done",

@@ -109,6 +109,15 @@ def test_replace_in_shell_matches_the_longest_overlapping_ref(tmp_path: Path) ->
     assert _replace_in_shell(text, ("$DATA_DIR", "$DATA"), path) == want
 
 
+def test_replace_in_shell_respects_identifier_boundaries(tmp_path: Path) -> None:
+    """A ref ending in an identifier char must not match the prefix of a longer variable name."""
+    path = str(tmp_path / "data dir")
+    quoted = f"'{path}'"
+    text = 'echo $DATA_OUT $DATASET2 "${DATA}_OUT" "$DATA_OUT" $DATA $DATASET'
+    want = f'echo $DATA_OUT $DATASET2 "{path}_OUT" "$DATA_OUT" {quoted} {quoted}'
+    assert _replace_in_shell(text, ("$DATA", "$DATASET", "${DATA}"), path) == want
+
+
 def test_retarget_quotes_a_snapshot_path_with_spaces(tmp_path: Path, export_factory: ExportFactory) -> None:
     export = export_factory(n=5)
     forge_config(ForgeRequest(export_dir=str(export), trainer="kohya"))
@@ -183,6 +192,21 @@ def test_retarget_refuses_a_later_unmatched_variable_ref(tmp_path: Path) -> None
         encoding="utf-8",
     )
     trust_stub(export, "kohya")
+    dest = tmp_path / "snap"
+    with pytest.raises(ForgeError, match="could not retarget config.toml"):
+        snapshot_run_config(RunRequest(export_dir=str(export), trainer="kohya"), dest)
+
+
+def test_retarget_does_not_corrupt_longer_filename_sharing_prefix(tmp_path: Path) -> None:
+    export = forge_stub(tmp_path, "kohya", "")
+    out = export / FORGE_DIR_NAME / "kohya"
+    (out / "train.sh").write_text(
+        "#!/usr/bin/env bash\n"
+        'HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\n'
+        'echo "$HERE/config.toml_bak"\n'
+        'accelerate launch sdxl_train_network.py --config_file "$HERE/config.toml" --dataset_config "$HERE/dataset.toml"\n',
+        encoding="utf-8",
+    )
     dest = tmp_path / "snap"
     with pytest.raises(ForgeError, match="could not retarget config.toml"):
         snapshot_run_config(RunRequest(export_dir=str(export), trainer="kohya"), dest)

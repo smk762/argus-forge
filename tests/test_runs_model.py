@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import trust_stub
 from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import (
@@ -103,6 +104,7 @@ class RunsModel(RuleBasedStateMachine):
         (kohya / "train.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
         (kohya / "config.toml").write_text('output_dir = "output"\noutput_name = "stub"\n', encoding="utf-8")
         (kohya / "dataset.toml").write_text("# stub dataset\n", encoding="utf-8")
+        trust_stub(self.export, "kohya")
         self.patch = pytest.MonkeyPatch()
         self.patch.setattr(jobs, "astream_run", self._stream)
         # The LoRA is hashed between a run's `exit` event and its final status; a rule can hold it there.

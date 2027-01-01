@@ -63,6 +63,12 @@ def _no_suite_file(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _own_launcher_records(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Launcher records (argus_forge.launchers) go to a directory of the test's own, never the developer's."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("xdg-state")))
+
+
+@pytest.fixture(autouse=True)
 def _isolate_gpu_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """No GPU coordinator unless a test asks for one: a broker URL in the shell must not gate test runs."""
     from argus_forge import gpu
@@ -190,4 +196,12 @@ def forge_stub(tmp_path: Path, trainer: str, body: str) -> Path:
         (out / "dataset.toml").write_text("# stub dataset\n", encoding="utf-8")
     elif trainer == "diffusers":
         (tmp_path / "exp" / "metadata.jsonl").write_text("{}\n", encoding="utf-8")
+    trust_stub(tmp_path / "exp", trainer)
     return tmp_path / "exp"
+
+
+def trust_stub(export: Path, trainer: str) -> None:
+    """Record *export*'s launcher as forge's own, as ``config`` would: a test that writes one by hand calls this."""
+    from argus_forge import launchers
+
+    launchers.record(export, trainer, (export / "forge" / trainer / "train.sh").read_bytes())

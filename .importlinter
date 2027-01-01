@@ -26,6 +26,7 @@ source_modules =
     argus_forge.emitters
     argus_forge.gpu
     argus_forge.heuristics
+    argus_forge.launchers
     argus_forge.manifest
     argus_forge.models
     argus_forge.pose

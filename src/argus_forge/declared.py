@@ -74,7 +74,8 @@ EXPORT_ROOT = _forge(
 STATE_DIR = _forge(
     "STATE_DIR",
     "Directory the server keeps run records in (one JSON file per run), so a restart doesn't forget them.\n"
-    "Unset: runs are kept in memory only.",
+    "Unset: runs are kept in memory only. The record of which train.sh forge wrote is kept here too, by the CLI and\n"
+    "the server; unset, in ~/.local/state/argus-forge. Give both the same value.",
     section=_SERVER,
 )
 IDEMPOTENCY_RETENTION_S = _forge(

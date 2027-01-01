@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 import pytest
-from conftest import ExportFactory, forge_stub
+from conftest import ExportFactory, forge_stub, trust_stub
 from fastapi.testclient import TestClient
 
 from argus_forge.core import forge_config
@@ -144,6 +144,7 @@ def test_an_edited_launcher_hands_the_trainer_the_snapshot_path(tmp_path: Path, 
         f"printf '%s\\n' {arg.replace('{src}', str(out))} end\n",
         encoding="utf-8",
     )
+    trust_stub(export, "kohya")
     dest = tmp_path / snap
     launch = snapshot_run_config(RunRequest(export_dir=str(export), trainer="kohya"), dest)
     seen = subprocess.run(launch.command, capture_output=True, text=True, check=True, timeout=10).stdout.splitlines()
@@ -165,6 +166,7 @@ def test_retarget_refuses_a_launcher_form_it_cannot_rewrite(tmp_path: Path) -> N
         '#!/usr/bin/env bash\nDIR="$HERE"\naccelerate launch sdxl_train_network.py --config_file "$DIR/config.toml"\n',
         encoding="utf-8",
     )
+    trust_stub(export, "kohya")
     dest = tmp_path / "snap"
     with pytest.raises(ForgeError, match="could not retarget config.toml"):
         snapshot_run_config(RunRequest(export_dir=str(export), trainer="kohya"), dest)
@@ -180,6 +182,7 @@ def test_retarget_refuses_a_later_unmatched_variable_ref(tmp_path: Path) -> None
         '--dataset_config "$DATA/config.toml"\n',
         encoding="utf-8",
     )
+    trust_stub(export, "kohya")
     dest = tmp_path / "snap"
     with pytest.raises(ForgeError, match="could not retarget config.toml"):
         snapshot_run_config(RunRequest(export_dir=str(export), trainer="kohya"), dest)
@@ -229,6 +232,7 @@ def test_writing_config_through_a_symlink_alias_is_409_while_that_export_has_a_r
     forge_config(ForgeRequest(export_dir=str(export), trainer="kohya"))
     train_sh = export / FORGE_DIR_NAME / "kohya" / "train.sh"
     train_sh.write_text("#!/usr/bin/env bash\nsleep 30\n", encoding="utf-8")
+    trust_stub(export, "kohya")
     alias = tmp_path / "alias"
     alias.symlink_to(export)
     with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
@@ -266,6 +270,7 @@ def test_writing_config_is_409_while_that_export_has_a_run(tmp_path: Path, expor
     forge_config(ForgeRequest(export_dir=str(export), trainer="kohya"))
     train_sh = export / FORGE_DIR_NAME / "kohya" / "train.sh"
     train_sh.write_text("#!/usr/bin/env bash\nsleep 30\n", encoding="utf-8")
+    trust_stub(export, "kohya")
     with TestClient(create_app(host="127.0.0.1", export_root=str(tmp_path))) as client:
         run_id = client.post("/run", json={"export_dir": str(export), "trainer": "kohya"}).json()["run_id"]
         blocked = client.post("/config", json={"export_dir": str(export), "trainer": "kohya"})

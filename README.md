@@ -181,6 +181,21 @@ driven from its own UI) and streams the trainer's output. It exits with the
 trainer's own exit code, so it slots into scripts and CI; `--dry-run` prints the
 command without executing, and `--json` streams raw NDJSON `RunEvent`s.
 
+`run` (and `POST /run`) refuses a `train.sh` that `config` did not write for that export, or that changed since, so an
+export someone else made can't bring a script of its own. If you edit yours, approve it once, after reading it:
+
+```bash
+argus-forge trust /data/out --trainer kohya            # run this train.sh as it is now
+```
+
+The approval is for those exact bytes: another edit needs another `trust`. Only the CLI can give it, not the API.
+Forge keeps the records outside the export, in `$ARGUS_FORGE_STATE_DIR/launchers` or `~/.local/state/argus-forge/launchers`,
+so run `trust` as the user, and with the `ARGUS_FORGE_STATE_DIR`, that `run` or `serve` has (with Docker:
+`docker compose exec <service> argus-forge trust ...`; `serve --state-dir` doesn't move them). Exports forged
+before this check, or moved since, need one more `config` or `trust`. It covers `train.sh` only: read a `config.toml`
+you didn't forge before you train on it, as it names the checkpoint and the network module to load. Running `bash train.sh`
+yourself is unaffected ([ADR 0014](docs/adr/0014-run-only-a-launcher-forge-wrote-or-a-person-approved.md)).
+
 ### Speech exports
 
 A curator speech export (argus-curator#187) holds WAV/FLAC clips, a `<stem>.txt` transcript beside each, and
@@ -392,7 +407,7 @@ it as `ARGUS_FORGE_API_TOKEN`.
 ### Demo-safe mode (no training)
 
 `POST /run` executes a script on the host. It runs a forged `train.sh` on the shared dataset volume — the
-same single-user LAN assumption as `/config` — but it is **not sandboxed**: treat reaching the port as
+same single-user LAN assumption as `/config` — and only one forge wrote or you [approved](#cli), but it is **not sandboxed**: treat reaching the port as
 equivalent to shell access on the host.
 
 So a host that should render configs but never train — a public demo, a box with no GPU or no `sd-scripts`

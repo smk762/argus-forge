@@ -46,6 +46,23 @@ def test_adr_0011_records_that_lan_reads_stay_open() -> None:
     assert "Reads" in text and "stay open" in text
 
 
+def test_readme_hf_home_refusal_and_inheritance_agree() -> None:
+    """README must state that HF_HOME refusal applies only to POST /run env, not forge's own env, and document HF_*."""
+    from argus_forge.models import RUN_ENV_KEYS, TRAINER_SCRIPT_ENV_KEYS
+    from argus_forge.runner import is_trainer_env
+
+    assert "HF_HOME" in TRAINER_SCRIPT_ENV_KEYS
+    assert "HF_HOME" not in RUN_ENV_KEYS
+    assert is_trainer_env("HF_HOME")
+    assert {k for k in RUN_ENV_KEYS if k.startswith("HF_")} == {"HF_HUB_OFFLINE"}
+
+    text = (REPO / "README.md").read_text(encoding="utf-8")
+    assert "request-supplied `env` on `POST /run`" in text
+    assert "HF_HUB_OFFLINE" in text
+    assert "every `HF_*` variable" in text
+    assert "must be trusted" in text
+
+
 def test_release_publish_skips_an_already_uploaded_version() -> None:
     workflow = yaml.safe_load((REPO / ".github/workflows/release.yml").read_text(encoding="utf-8"))
     skips = {

@@ -88,12 +88,23 @@ def _may_read(ctx: EmitContext, path: Path) -> bool:
 def _caption_for(ctx: EmitContext, image_abs: str) -> str:
     img = Path(image_abs)
     sidecar = caption_path(img)
+    candidate: Path | None = None
     if sidecar.is_file() and _may_read(ctx, sidecar):
-        text = " ".join(sidecar.read_text(encoding="utf-8").split())
-        if text:
-            return text
+        candidate = sidecar
     elif (pending := ctx.pending_captions.get(img)) is not None and pending.is_file() and _may_read(ctx, pending):
-        text = " ".join(pending.read_text(encoding="utf-8").split())
+        candidate = pending
+    if candidate is not None:
+        try:
+            text = " ".join(candidate.read_text(encoding="utf-8").split())
+        except UnicodeDecodeError:
+            try:
+                shown = candidate.relative_to(ctx.export_dir).as_posix()
+            except ValueError:
+                shown = candidate.name
+            ctx.warnings.append(
+                f"caption {shown} ignored: file is not valid UTF-8, so {img.name} trains on the fallback prompt"
+            )
+            return ctx.caption_fallback()
         if text:
             return text
     return ctx.caption_fallback()

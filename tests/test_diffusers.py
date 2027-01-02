@@ -68,3 +68,14 @@ def test_dry_run_previews_source_captions_that_a_real_run_would_collect(export_f
     assert rows["img_001.png"] == "source caption 1"
     assert rows["img_002.png"] == "a photo of myset"
     assert not (export / "img_001.txt").exists()
+
+
+def test_non_utf8_sidecar_warns_and_falls_back_instead_of_aborting(export_factory: ExportFactory) -> None:
+    export = export_factory(n=2, captions=2)
+    (export / "img_001.txt").write_bytes(b"\xff\xfe invalid utf-8")
+    result = forge_config(ForgeRequest(export_dir=str(export), trainer="diffusers"))
+    meta = next(f for f in result.files if f.name == "metadata.jsonl")
+    rows = {r["file_name"]: r["text"] for r in map(json.loads, meta.content.splitlines())}
+    assert rows["img_000.png"] == "caption 0"
+    assert rows["img_001.png"] == "a photo of myset"
+    assert any("img_001.txt" in w and "UTF-8" in w for w in result.warnings)

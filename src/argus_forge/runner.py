@@ -199,9 +199,11 @@ def prepare_run(req: RunRequest) -> tuple[list[str], str]:
     streaming so a caller can surface the failure up front (a 400, a non-zero
     exit) instead of mid-stream.
 
-    The command runs the launcher bytes that were checked, not the export path.
-    Bash must not open that path again: a writer there could swap the script
-    after the check and have the run execute unrecorded code.
+    The command names the export's own launcher, which bash reads again when it
+    starts, so a write there after this check would run. To launch, use
+    :func:`snapshot_run_config`: it checks the copy that runs. Don't pass the
+    script's text to ``bash -c`` instead: ``BASH_SOURCE`` is unset there, and
+    kohya's launcher finds its config files with it.
     """
     if req.trainer not in RUNNABLE_TRAINERS:
         raise ForgeError(f"trainer {req.trainer!r} has no launcher to run (runnable: {', '.join(RUNNABLE_TRAINERS)})")
@@ -213,25 +215,8 @@ def prepare_run(req: RunRequest) -> tuple[list[str], str]:
         raise ForgeError(message)
     export_dir = resolve_export_dir(req.export_dir)
     script = _launcher(export_dir, req.trainer)
-    content = script.read_bytes()
-    _require_recorded(export_dir, req.trainer, content)
-    return _command_for_verified_bytes(content), str(script.parent)
-
-
-def _command_for_verified_bytes(content: bytes) -> list[str]:
-    """A bash command that executes *content* and does not name a path to read again.
-
-    The script is an argument of ``bash -c``, so it is the bytes just checked
-    against forge's record. Returning the export path would let a later write
-    there change what bash executes.
-    """
-    try:
-        text = content.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ForgeError("refusing to run a launcher that is not UTF-8 text") from exc
-    if "\0" in text:
-        raise ForgeError("refusing to run a launcher that contains a NUL byte")
-    return ["bash", "-c", text]
+    _require_recorded(export_dir, req.trainer, script.read_bytes())
+    return ["bash", str(script)], str(script.parent)
 
 
 # Config files a runnable trainer reads, by name relative to the export. Hashed

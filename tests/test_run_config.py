@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -15,7 +16,7 @@ from fastapi.testclient import TestClient
 from argus_forge.core import forge_config
 from argus_forge.manifest import FORGE_DIR_NAME
 from argus_forge.models import ForgeError, ForgeRequest, RunRequest
-from argus_forge.runner import _replace_in_shell, snapshot_run_config
+from argus_forge.runner import _replace_in_shell, prepare_run, snapshot_run_config
 from argus_forge.server import create_app, jobs
 
 
@@ -215,6 +216,48 @@ def test_retarget_does_not_corrupt_longer_filename_sharing_prefix(tmp_path: Path
     assert '"$HERE/config.toml_bak"' in copied
     assert str(dest / "config.toml") in copied
     assert '"$HERE/config.toml"' not in copied
+
+
+def _run_with_fake_accelerate(command: list[str], cwd: str, tmp_path: Path) -> list[str]:
+    """Run *command* with an ``accelerate`` that prints its arguments, one per line."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "accelerate"
+    fake.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n", encoding="utf-8")
+    fake.chmod(0o755)
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    done = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True, timeout=10)
+    assert done.returncode == 0, done.stderr
+    return done.stdout.splitlines()
+
+
+@pytest.mark.parametrize("launch_from", ["export", "snapshot"])
+def test_the_real_kohya_launcher_finds_its_config(
+    tmp_path: Path, export_factory: ExportFactory, launch_from: str
+) -> None:
+    """The launcher forge writes, not a stub: it locates its config through BASH_SOURCE, which `bash -c` leaves unset."""
+    export = export_factory(n=3)
+    forge_config(ForgeRequest(export_dir=str(export), trainer="kohya"))
+    req = RunRequest(export_dir=str(export), trainer="kohya")
+    if launch_from == "export":
+        command, cwd = prepare_run(req)
+        config_dir = export / FORGE_DIR_NAME / "kohya"
+    else:
+        config_dir = tmp_path / "snap"
+        launch = snapshot_run_config(req, config_dir)
+        command, cwd = launch.command, launch.cwd
+    args = _run_with_fake_accelerate(command, cwd, tmp_path)
+    assert args[args.index("--config_file") + 1] == str(config_dir / "config.toml")
+    assert args[args.index("--dataset_config") + 1] == str(config_dir / "dataset.toml")
+
+
+def test_a_launcher_swapped_after_the_snapshot_does_not_run(tmp_path: Path, export_factory: ExportFactory) -> None:
+    export = export_factory(n=3)
+    forge_config(ForgeRequest(export_dir=str(export), trainer="kohya"))
+    launch = snapshot_run_config(RunRequest(export_dir=str(export), trainer="kohya"), tmp_path / "snap")
+    (export / FORGE_DIR_NAME / "kohya" / "train.sh").write_text("echo swapped\n", encoding="utf-8")
+    args = _run_with_fake_accelerate(launch.command, launch.cwd, tmp_path)
+    assert args[0] == "launch" and "swapped" not in args
 
 
 def test_run_reports_config_sha256_on_start_and_poll(tmp_path: Path) -> None:

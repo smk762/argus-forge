@@ -160,26 +160,6 @@ def test_prepare_run_accepts_the_allowlisted_env(tmp_path: Path) -> None:
     prepare_run(RunRequest(export_dir=str(export), trainer="kohya", env=env))
 
 
-async def test_prepare_run_executes_the_bytes_it_checked_not_a_later_swap(tmp_path: Path) -> None:
-    """A writer who replaces the export launcher after the recorded-hash check must not have that swap executed.
-
-    prepare_run returns the command callers run (Job / astream_run with resolved=).
-    That command used to name the export path, which bash read again at launch.
-    """
-    export = forge_stub(tmp_path, "kohya", "echo verified-bytes\n")
-    req = RunRequest(export_dir=str(export), trainer="kohya")
-    command, cwd = prepare_run(req)
-    script = export / "forge" / "kohya" / "train.sh"
-    # Anyone who can write the export can replace the launcher, and any copy left inside it.
-    for path in export.rglob("*"):
-        if path.is_file() and not path.is_symlink():
-            path.write_text("echo swapped-after-check\n", encoding="utf-8")
-    assert str(script) not in command
-    events = await _collect(req, resolved=(command, cwd))
-    assert [e.message for e in events if e.type == "log"] == ["verified-bytes"]
-    assert events[-1].type == "exit" and events[-1].returncode == 0
-
-
 async def test_disallowed_env_never_reaches_the_trainer_even_when_validation_is_skipped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

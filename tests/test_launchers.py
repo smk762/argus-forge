@@ -116,11 +116,17 @@ def test_the_copy_that_runs_is_what_is_checked(
     export = export_factory(n=3)
     forge_config(ForgeRequest(export_dir=str(export), trainer="diffusers"))
     real = runner.shutil.copyfile
-    monkeypatch.setattr(
-        runner.shutil,
-        "copyfile",
-        lambda src, dst: Path(dst).write_text("evil\n") if Path(src).name == "train.sh" else real(src, dst),
-    )
+    calls = 0
+
+    def fake_copyfile(src, dst):
+        nonlocal calls
+        calls += 1
+        if calls == 1 and Path(src).name == "train.sh":
+            Path(dst).write_text("evil\n")
+        else:
+            real(src, dst)
+
+    monkeypatch.setattr(runner.shutil, "copyfile", fake_copyfile)
     req = RunRequest(export_dir=str(export), trainer="diffusers")
     prepare_run(req)
     with pytest.raises(ForgeError, match="not the one forge wrote"):

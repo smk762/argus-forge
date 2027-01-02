@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
+import signal
 import sys
 from pathlib import Path
 
@@ -220,26 +222,52 @@ def run(
     async def drive() -> int:
         returncode: int | None = None
         error_seen = False
-        async for ev in astream_run(req, pass_env=pass_env):
-            # Record the outcome before choosing an output format: --json must exit
-            # with the same status as the human-readable run.
-            if ev.type == "exit":
-                returncode = ev.returncode
-            elif ev.type == "error":
-                error_seen = True
-            if as_json:
-                typer.echo(ev.model_dump_json())
-                continue
-            if ev.type == "start":
-                typer.echo(f"▶ run {ev.run_id}: {' '.join(ev.command or [])} (cwd {ev.cwd})")
-                if dry_run:
-                    typer.echo("  dry run — not executing")
-            elif ev.type == "log":
-                typer.echo(ev.message or "")
-            elif ev.type == "exit":
-                typer.echo(f"{'✔' if returncode == 0 else '✗'} run {ev.run_id} finished (exit {returncode})")
-            elif ev.type == "error":
-                typer.echo(f"Error: {ev.message}", err=True)
+        terminated_by: int | None = None
+        loop = asyncio.get_running_loop()
+        task = asyncio.current_task()
+
+        def _on_sigterm() -> None:
+            nonlocal terminated_by
+            if terminated_by is not None:
+                return
+            terminated_by = signal.SIGTERM
+            if task is not None:
+                task.cancel()
+
+        sigterm_registered = False
+        if hasattr(signal, "SIGTERM"):
+            with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
+                loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
+                sigterm_registered = True
+        try:
+            async with contextlib.aclosing(astream_run(req, pass_env=pass_env)) as events:
+                async for ev in events:
+                    # Record the outcome before choosing an output format: --json must exit
+                    # with the same status as the human-readable run.
+                    if ev.type == "exit":
+                        returncode = ev.returncode
+                    elif ev.type == "error":
+                        error_seen = True
+                    if as_json:
+                        typer.echo(ev.model_dump_json())
+                        continue
+                    if ev.type == "start":
+                        typer.echo(f"▶ run {ev.run_id}: {' '.join(ev.command or [])} (cwd {ev.cwd})")
+                        if dry_run:
+                            typer.echo("  dry run — not executing")
+                    elif ev.type == "log":
+                        typer.echo(ev.message or "")
+                    elif ev.type == "exit":
+                        typer.echo(f"{'✔' if returncode == 0 else '✗'} run {ev.run_id} finished (exit {returncode})")
+                    elif ev.type == "error":
+                        typer.echo(f"Error: {ev.message}", err=True)
+        except asyncio.CancelledError:
+            if terminated_by is not None:
+                return 128 + terminated_by
+            raise
+        finally:
+            if sigterm_registered:
+                loop.remove_signal_handler(signal.SIGTERM)
         return _run_exit_status(returncode, error_seen)
 
     try:

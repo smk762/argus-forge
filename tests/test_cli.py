@@ -2,6 +2,11 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -170,6 +175,43 @@ def test_run_exit_status_mapping() -> None:
     assert _run_exit_status(None, True) == 1  # errored, never exited
     assert _run_exit_status(None, False) == 0
     assert _run_exit_status(0, True) == 1  # error seen -> never report success
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGTERM"), reason="POSIX SIGTERM required")
+def test_run_sigterm_reaps_detached_trainer(tmp_path: Path) -> None:
+    """SIGTERM to `argus-forge run` must unwind astream_run and reap the trainer process group."""
+    pidfile = tmp_path / "trainer.pid"
+    export = forge_stub(tmp_path, "kohya", f'echo $$ > "{pidfile}"\nexec sleep 60\n')
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "from argus_forge.cli import app; app()", "run", str(export), "--trainer", "kohya"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    trainer_pid: int | None = None
+    try:
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            if pidfile.is_file() and (raw := pidfile.read_text(encoding="utf-8").strip()):
+                trainer_pid = int(raw)
+                break
+            assert proc.poll() is None, f"CLI exited early: {proc.communicate()}"
+            time.sleep(0.05)
+        assert trainer_pid is not None, "trainer never wrote its pid"
+
+        proc.send_signal(signal.SIGTERM)
+        rc = proc.wait(timeout=10.0)
+        assert rc == 128 + signal.SIGTERM
+
+        with pytest.raises(ProcessLookupError):
+            os.kill(trainer_pid, 0)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5.0)
+        if trainer_pid is not None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(trainer_pid, signal.SIGKILL)
 
 
 def test_schema_default_is_the_checkouts_file_from_any_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

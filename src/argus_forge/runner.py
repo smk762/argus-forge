@@ -428,7 +428,8 @@ def lora_artifact(req: RunRequest, *, config_dir: Path | None = None, export_roo
     if locate is None:
         raise ForgeError(f"trainer {req.trainer!r} has no known LoRA output")
     export_dir = resolve_export_dir(req.export_dir)
-    path = locate(config_dir if config_dir is not None else export_dir / FORGE_DIR_NAME / req.trainer)
+    run_out_dir = export_dir / FORGE_DIR_NAME / req.trainer
+    path = locate(config_dir if config_dir is not None else run_out_dir, work_dir=run_out_dir)
     if not path.is_absolute():
         # Relative to the trainer's own cwd (its checkout), which forge doesn't know.
         raise ForgeError(f"the forged config names a relative LoRA output ({path}); forge cannot tell where it is")

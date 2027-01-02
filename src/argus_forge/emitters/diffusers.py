@@ -34,16 +34,16 @@ _CHDIR = re.compile(r"(?:.*[(;&|])?(?:cd|pushd)")
 _SHELL_EXPANSION = re.compile(r"~|.*[$`]")
 
 
-def lora_file(out_dir: Path) -> Path:
+def lora_file(out_dir: Path, *, work_dir: Path | None = None) -> Path:
     """Where the run of the ``train.sh`` forged in *out_dir* writes its LoRA.
 
     Read from the script's ``--output_dir=PATH`` or ``--output_dir PATH`` flag
     (the last one wins, as in argparse), so a hand-edited script is followed:
-    that file is what ran. A relative path is anchored to *out_dir*, the run's
-    working directory; ``..`` is collapsed either way. It is returned relative,
-    for the caller to refuse, when the value needs the shell to expand it (an
-    absolute one included), or is relative and the script changes directory:
-    forge cannot tell where that lands.
+    that file is what ran. A relative path is anchored to *work_dir* (default
+    *out_dir*), the run's working directory; ``..`` is collapsed either way.
+    It is returned relative, for the caller to refuse, when the value needs the
+    shell to expand it (an absolute one included), or is relative and the
+    script changes directory: forge cannot tell where that lands.
     """
     script = out_dir / "train.sh"
     try:
@@ -75,7 +75,7 @@ def lora_file(out_dir: Path) -> Path:
     if not path.is_absolute():
         if changes_dir:
             return path
-        path = out_dir / path
+        path = (work_dir if work_dir is not None else out_dir) / path
     # Collapse "..", absolute or not, so a path leaving the export never looks
     # like one inside it.
     return Path(os.path.normpath(path))

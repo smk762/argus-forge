@@ -21,12 +21,13 @@ from argus_forge.models import ForgeError, GeneratedFile
 LORA_SUFFIX = ".safetensors"
 
 
-def lora_file(out_dir: Path) -> Path:
+def lora_file(out_dir: Path, *, work_dir: Path | None = None) -> Path:
     """Where the run of the config forged in *out_dir* writes its final LoRA.
 
     Read from ``config.toml`` rather than recomputed, so a hand-edited
     ``output_dir`` or ``output_name`` is followed: that file is what the trainer read.
     """
+    del work_dir  # kohya runs from sd-scripts, not out_dir; relative paths stay relative
     config = out_dir / "config.toml"
     try:
         data = tomllib.loads(config.read_text(encoding="utf-8"))

@@ -117,6 +117,25 @@ def test_relative_diffusers_output_is_found_in_the_run_directory(
     assert art.export_path == "forge/diffusers/output/pytorch_lora_weights.safetensors"
 
 
+def test_relative_diffusers_output_with_config_snapshot_is_found_in_run_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Server runs read train.sh from a config snapshot, but the trainer's cwd is still forge/diffusers."""
+    from argus_forge.runner import snapshot_run_config
+
+    export = forge_stub(tmp_path, "diffusers", "accelerate launch x.py --output_dir=output\n")
+    lora = export / "forge/diffusers/output/pytorch_lora_weights.safetensors"
+    lora.parent.mkdir()
+    lora.write_bytes(LORA_BYTES)
+    monkeypatch.chdir(tmp_path)
+    req = RunRequest(export_dir=str(export), trainer="diffusers")
+    launch = snapshot_run_config(req, tmp_path / "snapshot")
+    assert launch.cwd == str(export / "forge/diffusers")
+    art = lora_artifact(req, config_dir=launch.config_dir, export_root=tmp_path)
+    assert art.path == str(lora)
+    assert art.export_path == "forge/diffusers/output/pytorch_lora_weights.safetensors"
+
+
 def test_relative_diffusers_output_leaving_the_export_has_no_export_path(tmp_path: Path) -> None:
     export = forge_stub(tmp_path, "diffusers", "accelerate launch x.py --output_dir ../../../loras\n")
     lora = tmp_path / "loras" / "pytorch_lora_weights.safetensors"

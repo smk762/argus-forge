@@ -210,8 +210,11 @@ def test_retarget_does_not_corrupt_longer_filename_sharing_prefix(tmp_path: Path
     # Written by hand above, so re-record it as forge's own before retargeting.
     trust_stub(export, "kohya")
     dest = tmp_path / "snap"
-    with pytest.raises(ForgeError, match="could not retarget config.toml"):
-        snapshot_run_config(RunRequest(export_dir=str(export), trainer="kohya"), dest)
+    snapshot_run_config(RunRequest(export_dir=str(export), trainer="kohya"), dest)
+    copied = (dest / "train.sh").read_text(encoding="utf-8")
+    assert '"$HERE/config.toml_bak"' in copied
+    assert str(dest / "config.toml") in copied
+    assert '"$HERE/config.toml"' not in copied
 
 
 def test_run_reports_config_sha256_on_start_and_poll(tmp_path: Path) -> None:

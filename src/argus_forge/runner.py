@@ -198,6 +198,10 @@ def prepare_run(req: RunRequest) -> tuple[list[str], str]:
     export or not one forge wrote, or if the config has not been forged yet — call this *before*
     streaming so a caller can surface the failure up front (a 400, a non-zero
     exit) instead of mid-stream.
+
+    The command runs the launcher bytes that were checked, not the export path.
+    Bash must not open that path again: a writer there could swap the script
+    after the check and have the run execute unrecorded code.
     """
     if req.trainer not in RUNNABLE_TRAINERS:
         raise ForgeError(f"trainer {req.trainer!r} has no launcher to run (runnable: {', '.join(RUNNABLE_TRAINERS)})")
@@ -209,8 +213,25 @@ def prepare_run(req: RunRequest) -> tuple[list[str], str]:
         raise ForgeError(message)
     export_dir = resolve_export_dir(req.export_dir)
     script = _launcher(export_dir, req.trainer)
-    _require_recorded(export_dir, req.trainer, script.read_bytes())
-    return ["bash", str(script)], str(script.parent)
+    content = script.read_bytes()
+    _require_recorded(export_dir, req.trainer, content)
+    return _command_for_verified_bytes(content), str(script.parent)
+
+
+def _command_for_verified_bytes(content: bytes) -> list[str]:
+    """A bash command that executes *content* and does not name a path to read again.
+
+    The script is an argument of ``bash -c``, so it is the bytes just checked
+    against forge's record. Returning the export path would let a later write
+    there change what bash executes.
+    """
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ForgeError("refusing to run a launcher that is not UTF-8 text") from exc
+    if "\0" in text:
+        raise ForgeError("refusing to run a launcher that contains a NUL byte")
+    return ["bash", "-c", text]
 
 
 # Config files a runnable trainer reads, by name relative to the export. Hashed

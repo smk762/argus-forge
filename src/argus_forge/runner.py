@@ -262,6 +262,19 @@ def _require_config_file(path: Path, export_dir: Path) -> None:
 _SHELL_IDENT_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")
 
 
+def _ref_at(text: str, ref: str, i: int) -> bool:
+    """Whether *ref* stands at *i* in *text*, and not as the start of a longer name ($DATA in $DATA_DIR)."""
+    end = i + len(ref)
+    return text.startswith(ref, i) and not (
+        ref and ref[-1] in _SHELL_IDENT_CHARS and end < len(text) and text[end] in _SHELL_IDENT_CHARS
+    )
+
+
+def _names_ref(text: str, ref: str) -> bool:
+    """Whether *text* names *ref* anywhere, by the same boundary rule :func:`_replace_in_shell` rewrites with."""
+    return any(_ref_at(text, ref, m.start()) for m in re.finditer(re.escape(ref), text))
+
+
 def _replace_in_shell(text: str, refs: tuple[str, ...], path: str) -> str:
     """Bash source *text* with each of *refs* replaced by *path*, quoted for where it stands.
 
@@ -282,20 +295,7 @@ def _replace_in_shell(text: str, refs: tuple[str, ...], path: str) -> str:
     refs = tuple(sorted(refs, key=len, reverse=True))
     i = 0
     while i < len(text):
-        ref = next(
-            (
-                r
-                for r in refs
-                if text.startswith(r, i)
-                and not (
-                    r
-                    and r[-1] in _SHELL_IDENT_CHARS
-                    and i + len(r) < len(text)
-                    and text[i + len(r)] in _SHELL_IDENT_CHARS
-                )
-            ),
-            None,
-        )
+        ref = next((r for r in refs if _ref_at(text, r, i)), None)
         if ref is not None:
             out.append(quoted[quote])
             i += len(ref)
@@ -337,8 +337,8 @@ def _retarget_kohya_launcher(script: Path, src_out: Path, dest: Path) -> None:
         if rewritten != text:
             replaced += 1
         text = rewritten
-        leftover = [ref for ref in refs if ref in text]
-        mentioned = any(ref in original for ref in refs)
+        leftover = [ref for ref in refs if _names_ref(text, ref)]
+        mentioned = any(_names_ref(original, ref) for ref in refs)
         allowed = {f"$HERE/{name}", f"${{HERE}}/{name}"}
         unknown_var = any(
             match.group(0) not in allowed

@@ -168,5 +168,8 @@ def test_a_dry_run_config_approves_nothing(tmp_path: Path, export_factory: Expor
 def test_no_route_approves_a_launcher(tmp_path: Path) -> None:
     """A caller who can plant a script must not be able to approve it: neither a route nor a field of POST /run."""
     app = create_app(host="127.0.0.1", export_root=str(tmp_path))
-    assert not [r.path for r in app.routes if "trust" in getattr(r, "path", "")]
+    route_paths = [getattr(r, "path", "") for r in app.routes]
+    assert not [
+        p for p in route_paths if any(term in p for term in ("trust", "approve", "allow", "authoriz", "register"))
+    ]
     assert set(RunRequest.model_fields) == {"export_dir", "trainer", "env", "dry_run"}

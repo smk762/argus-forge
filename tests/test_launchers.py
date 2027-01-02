@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 import shutil
 from pathlib import Path
 
@@ -95,8 +96,12 @@ def test_trust_approves_the_launcher_as_it_is_and_no_later_edit(tmp_path: Path) 
     assert CliRunner().invoke(cli_app, ["run", str(export), "-t", "diffusers"]).exit_code == 0
     assert ran.exists()
 
-    (export / "forge/diffusers/train.sh").write_text("true\n", encoding="utf-8")
-    assert CliRunner().invoke(cli_app, ["run", str(export), "-t", "diffusers"]).exit_code == 1
+    ran.unlink()
+    (export / "forge/diffusers/train.sh").write_text(f"touch {shlex.quote(str(ran))}\nexit 1\n", encoding="utf-8")
+    rejected = CliRunner().invoke(cli_app, ["run", str(export), "-t", "diffusers"])
+    assert rejected.exit_code == 1, rejected.output
+    assert "not the one forge wrote" in rejected.output
+    assert not ran.exists()
 
 
 def test_trust_refuses_what_run_could_never_run(tmp_path: Path) -> None:

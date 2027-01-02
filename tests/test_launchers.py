@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -64,8 +65,21 @@ def test_a_launcher_forged_here_runs_until_it_changes(
     prepare_run(req)
 
 
-def test_forged_for_one_export_is_not_forged_for_another(tmp_path: Path, export_factory: ExportFactory) -> None:
+def test_forged_for_one_export_is_not_forged_for_another(export_factory: ExportFactory) -> None:
     """The bytes alone don't count: a crafted config.toml beside a copy of forge's launcher is not forge's config."""
+    ours, theirs = export_factory(n=3, name="ours"), export_factory(n=3, name="theirs")
+    forge_config(ForgeRequest(export_dir=str(ours), trainer="kohya"))
+    shutil.copytree(ours / "forge", theirs / "forge")
+    # The copy is byte-for-byte what forge wrote, so only the export it was written for tells them apart.
+    for name in ("train.sh", "config.toml"):
+        assert (ours / "forge/kohya" / name).read_bytes() == (theirs / "forge/kohya" / name).read_bytes()
+    prepare_run(RunRequest(export_dir=str(ours), trainer="kohya"))
+    with pytest.raises(ForgeError, match="not the one forge wrote"):
+        prepare_run(RunRequest(export_dir=str(theirs), trainer="kohya"))
+
+
+def test_a_forged_launcher_does_not_follow_its_export_elsewhere(tmp_path: Path, export_factory: ExportFactory) -> None:
+    """The record is bound to a path: the same export reached under another name is not the one forge wrote for."""
     ours, theirs = export_factory(n=3, name="ours"), tmp_path / "theirs"
     forge_config(ForgeRequest(export_dir=str(ours), trainer="kohya"))
     ours.rename(theirs)

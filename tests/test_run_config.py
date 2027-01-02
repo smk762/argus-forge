@@ -207,8 +207,7 @@ def test_retarget_does_not_corrupt_longer_filename_sharing_prefix(tmp_path: Path
         'accelerate launch sdxl_train_network.py --config_file "$HERE/config.toml" --dataset_config "$HERE/dataset.toml"\n',
         encoding="utf-8",
     )
-    # This test intentionally edits the launcher after forge_stub's initial record;
-    # approve the edited bytes before exercising snapshot retargeting.
+    # Written by hand above, so re-record it as forge's own before retargeting.
     trust_stub(export, "kohya")
     dest = tmp_path / "snap"
     snapshot_run_config(RunRequest(export_dir=str(export), trainer="kohya"), dest)

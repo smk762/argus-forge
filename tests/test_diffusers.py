@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
+from conftest import ExportFactory
+
+from argus_forge.core import forge_config
 from argus_forge.emitters import diffusers
+from argus_forge.models import ForgeRequest
 
 
 def _script(tmp_path: Path, body: str) -> Path:
@@ -52,3 +57,14 @@ def test_a_cd_leaves_an_absolute_output_dir_where_it_is_but_refuses_a_relative_o
     assert diffusers.lora_file(out) == Path("/runs/new") / diffusers.LORA_FILENAME
     out = _script(tmp_path, "cd /elsewhere\naccelerate launch train.py --output_dir=runs/new\n")
     assert not diffusers.lora_file(out).is_absolute()
+
+
+def test_dry_run_previews_source_captions_that_a_real_run_would_collect(export_factory: ExportFactory) -> None:
+    export = export_factory(n=3, captions=1, source_captions=2)
+    result = forge_config(ForgeRequest(export_dir=str(export), trainer="diffusers", dry_run=True))
+    meta = next(f for f in result.files if f.name == "metadata.jsonl")
+    rows = {r["file_name"]: r["text"] for r in map(json.loads, meta.content.splitlines())}
+    assert rows["img_000.png"] == "caption 0"
+    assert rows["img_001.png"] == "source caption 1"
+    assert rows["img_002.png"] == "a photo of myset"
+    assert not (export / "img_001.txt").exists()

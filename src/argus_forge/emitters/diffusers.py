@@ -86,9 +86,14 @@ def _may_read(ctx: EmitContext, path: Path) -> bool:
 
 
 def _caption_for(ctx: EmitContext, image_abs: str) -> str:
-    sidecar = caption_path(Path(image_abs))
+    img = Path(image_abs)
+    sidecar = caption_path(img)
     if sidecar.is_file() and _may_read(ctx, sidecar):
         text = " ".join(sidecar.read_text(encoding="utf-8").split())
+        if text:
+            return text
+    elif (pending := ctx.pending_captions.get(img)) is not None and pending.is_file() and _may_read(ctx, pending):
+        text = " ".join(pending.read_text(encoding="utf-8").split())
         if text:
             return text
     return ctx.caption_fallback()

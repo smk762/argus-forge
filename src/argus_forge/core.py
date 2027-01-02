@@ -106,6 +106,7 @@ def collect_captions(
     resolved: list[Path | None] | None = None,
     skip: set[Path] | None = None,
     source_root: Path | None = None,
+    pending: dict[Path, Path] | None = None,
 ) -> tuple[int, int]:
     """Copy ``.txt`` sidecars written next to the *source* images into the export.
 
@@ -155,6 +156,8 @@ def collect_captions(
             continue
         if not dry_run:
             shutil.copy2(src_caption, dest_caption)
+        elif pending is not None:
+            pending[dest_img] = src_caption
         copied += 1
     return copied, refused
 
@@ -234,6 +237,7 @@ def forge_config(req: ForgeRequest, *, export_root: str | None = None) -> ForgeR
         warnings.append(note)
 
     captions_collected = 0
+    pending_captions: dict[Path, Path] = {}
     if req.collect_captions and rows:
         captions_collected, captions_refused = collect_captions(
             export_dir,
@@ -242,6 +246,7 @@ def forge_config(req: ForgeRequest, *, export_root: str | None = None) -> ForgeR
             resolved=resolved,
             skip=skip_captions,
             source_root=root,
+            pending=pending_captions if req.dry_run else None,
         )
         if captions_collected and req.dry_run:
             warnings.append(f"dry run: {captions_collected} caption sidecars would be collected from sources")
@@ -294,6 +299,7 @@ def forge_config(req: ForgeRequest, *, export_root: str | None = None) -> ForgeR
         warnings=warnings,
         path_map=path_map,
         read_root=root,
+        pending_captions=pending_captions,
     )
     if base_model_mapped:
         ctx.map_hits += 1  # count it so path_note() reports the remap honestly

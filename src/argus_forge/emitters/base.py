@@ -69,6 +69,10 @@ class EmitContext:
     # Files an emitter reads must resolve inside this root (the server's export
     # root); None is unconstrained, for the CLI. See core.forge_config.
     read_root: Path | None = None
+    # On a dry run, source sidecars that collect_captions would have copied next
+    # to each exported image (already fenced against read_root), so emitters that
+    # inline captions preview the same text a real run would emit.
+    pending_captions: dict[Path, Path] = field(default_factory=dict)
     # How many mapped() calls matched a path_map prefix — path_note() uses this
     # to avoid claiming a remap happened when no prefix ever matched.
     map_hits: int = field(default=0, init=False)

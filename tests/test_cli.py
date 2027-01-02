@@ -145,16 +145,22 @@ def test_run_pass_env_hands_the_trainer_a_named_shell_variable(tmp_path: Path, m
     assert "flag=on" in result.output
 
 
-@pytest.mark.parametrize("name", ["ARGUS_ADMIN_TOKEN", "FORGE_TEST_NOT_SET"])
+@pytest.mark.parametrize(
+    ("name", "expected_reason"),
+    [
+        ("ARGUS_ADMIN_TOKEN", "suite's own credentials"),
+        ("FORGE_TEST_NOT_SET", "not set in this shell"),
+    ],
+)
 def test_run_pass_env_refuses_a_suite_secret_or_an_unset_name(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, expected_reason: str
 ) -> None:
     monkeypatch.setenv("ARGUS_ADMIN_TOKEN", "s3cret")
-    monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("FORGE_TEST_NOT_SET", raising=False)
     export = forge_stub(tmp_path, "kohya", "echo ran\n")
     result = runner.invoke(app, ["run", str(export), "--trainer", "kohya", "--pass-env", name])
     assert result.exit_code == 1
-    assert name in result.output and "ran\n" not in result.output
+    assert name in result.output and expected_reason in result.output and "ran\n" not in result.output
 
 
 def test_run_exit_status_mapping() -> None:
